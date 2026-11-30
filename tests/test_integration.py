@@ -65,7 +65,7 @@ def test_mixed_patch_and_values(pair, run):
     assert "| What changed | Where |" in overview
     assert "Replicas 3 → 4 | <code>backend</code> · <code>production</code> |" in overview
     assert "Container image" in overview and "CPU and memory" in overview
-    assert "Full diffs by environment (2)" in details
+    assert "#### Full diffs" in overview and details.count("<details>") == 1
     assert "<details open>" not in body
     assert "--- a/rendered/backend-production/production/Deployment.apps/backend.yaml" in body
     assert "+++ b/rendered/payments-production/production/Deployment.apps/payments.yaml" in body

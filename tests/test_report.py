@@ -114,7 +114,8 @@ def test_layout_order_and_alert():
     assert (
         body.index("[!WARNING]")
         < body.index("| What changed | Where |")
-        < body.index("Full diffs by environment (6)")
+        < body.index("#### Full diffs")
+        < body.index("<details><summary><code>payment</code> · <code>dev</code> · ")
     )
     assert "Secret" in body.split("| What changed")[0]
 
@@ -126,7 +127,9 @@ def test_header_counts():
         f"**{total} resources changed** · 2 apps · 3 environments · head <code>9ba30f8</code>"
         in body
     )
-    assert "#### <code>wallet</code> · <code>dev</code>\n" in body
+    assert (
+        "<details><summary><code>wallet</code> · <code>dev</code> · 3 resources</summary>" in body
+    )
 
 
 def test_diff_heading_names_the_target_only_when_it_differs():
@@ -134,8 +137,11 @@ def test_diff_heading_names_the_target_only_when_it_differs():
         {**c, "target": "payment-demo"} if c["target"] == "payment-dev" else c for c in CHANGES
     ]
     body = markdown({**REPORT, "changes": renamed}, "9ba30f8" + "0" * 33)
-    assert "#### <code>payment</code> · <code>dev</code> (target <code>payment-demo</code>)" in body
-    assert "#### <code>wallet</code> · <code>dev</code>\n" in body
+    assert (
+        "<details><summary><code>payment</code> · <code>dev</code> (target <code>payment-demo</code>) · "
+        in body
+    )
+    assert "<details><summary><code>wallet</code> · <code>dev</code> · 3 resources" in body
 
 
 def test_empty_report():
@@ -271,7 +277,7 @@ def test_environments_follow_natural_order():
             "risks": [],
         }
     )
-    headings = [body.index(f"#### <code>a</code> · <code>{e}</code>\n") for e in names]
+    headings = [body.index(f"<summary><code>a</code> · <code>{e}</code> · ") for e in names]
     assert headings == sorted(headings)
 
 
@@ -351,3 +357,55 @@ def test_cronjob_secret_switch_is_one_row():
         }
     )
     assert "Removed:" not in body
+
+
+def test_each_environment_opens_with_one_click():
+    body = markdown(REPORT, "9ba30f8" + "0" * 33)
+    start = body.index(
+        "<details><summary><code>payment</code> · <code>prod</code> · 3 resources</summary>"
+    )
+    section = body[start : body.index("</details>", start)]
+    assert section.count("<details>") == 1 and "```diff" in section
+    assert (
+        "**Modified · <code>Deployment.apps</code> / <code>prod</code> / <code>payment-api</code>**"
+        in section
+    )
+
+
+RES = "spec.template.spec.containers[api].resources"
+
+
+def test_cpu_and_memory_read_as_request_with_limit():
+    fields = [
+        [f"{RES}.limits.cpu", '"100m"', '"200m"'],
+        [f"{RES}.limits.memory", '"32Mi"', '"64Mi"'],
+        [f"{RES}.requests.cpu", '"10m"', '"25m"'],
+        [f"{RES}.requests.memory", '"16Mi"', '"32Mi"'],
+    ]
+    [(what, _)] = summary_rows(
+        [change("a", "dev", ["apps", "Deployment", "ns", "api"], fields=fields)], []
+    )
+    assert (
+        what
+        == "CPU and memory: CPU 10m → 25m (limit 100m → 200m), memory 16Mi → 32Mi (limit 32Mi → 64Mi)"
+    )
+
+
+def test_cpu_limit_alone_names_the_limit():
+    fields = [[f"{RES}.limits.cpu", '"100m"', '"200m"']]
+    [(what, _)] = summary_rows(
+        [change("a", "dev", ["apps", "Deployment", "ns", "api"], fields=fields)], []
+    )
+    assert what == "CPU and memory: CPU limit 100m → 200m"
+
+
+ALL_CLEAR = "✅ No risky changes found."
+
+
+def test_all_clear_line_only_when_nothing_is_risky():
+    safe = {**REPORT, "risks": []}
+    body = markdown(safe)
+    assert body.index(ALL_CLEAR) < body.index("| What changed | Where |")
+    assert ALL_CLEAR not in markdown(REPORT)
+    assert ALL_CLEAR not in markdown({**safe, "errors": [["head", "t", "Renderer failed."]]})
+    assert ALL_CLEAR not in markdown({**safe, "risks_omitted": 3})

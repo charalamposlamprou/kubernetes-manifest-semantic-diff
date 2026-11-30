@@ -24,6 +24,10 @@ ENV_TIERS = (
 RESOURCE_FIELDS = ("", "switch", "added", "removed", "modified")
 SECURITY_VERBS = {"added": "new", "removed": "removed", "modified": "changed"}
 LABELS = {"spec.replicas": "Replicas", "spec.minReadySeconds": "Minimum ready time"}
+RESOURCE_LEAF = re.compile(r"(requests|limits)\.([A-Za-z0-9./-]+)")
+RESOURCE_NAMES = {"cpu": "CPU", "memory": "memory"}
+RESOURCE_ORDER = {"cpu": 0, "memory": 1}
+ALL_CLEAR = "✅ No risky changes found."
 CONTAINER_LABELS = {
     "image": "Container image",
     "readinessProbe": "Readiness probe",
@@ -241,8 +245,29 @@ def leaf_text(leaf, before, after):
     return f"{name}{shown(before)} → {shown(after)}"
 
 
+def quantities(leaves):
+    # "requests.cpu"/"limits.cpu" pairs as "CPU 10m → 25m (limit 100m → 200m)"; None otherwise.
+    found = {}
+    for leaf, before, after in leaves:
+        match = RESOURCE_LEAF.fullmatch(leaf)
+        if not match:
+            return None
+        found.setdefault(match[2], {})[match[1]] = leaf_text("", before, after)
+    parts = []
+    for name, sides in sorted(found.items(), key=lambda kv: RESOURCE_ORDER.get(kv[0], 2)):
+        label = RESOURCE_NAMES.get(name) or code(name)
+        if "requests" in sides:
+            text = f"{label} {sides['requests']}"
+            if "limits" in sides:
+                text += f" (limit {sides['limits']})"
+        else:
+            text = f"{label} limit {sides['limits']}"
+        parts.append(text)
+    return ", ".join(parts)
+
+
 def render(leaves):
-    return ", ".join(leaf_text(*leaf) for leaf in leaves)
+    return quantities(leaves) or ", ".join(leaf_text(*leaf) for leaf in leaves)
 
 
 def where_text(values, rank):
@@ -389,7 +414,7 @@ def resource_detail(change):
         sections.append(patch)
     if not sections:
         return "- " + title
-    return f"<details><summary>{title}</summary>\n\n" + "\n\n".join(sections) + "\n\n</details>"
+    return f"**{title}**\n\n" + "\n\n".join(sections)
 
 
 def markdown(report, head=None):
@@ -424,6 +449,8 @@ def markdown(report, head=None):
     warning = alert(risks, omitted=omitted) if risks or omitted else ""
     if len(warning.encode()) > 20_000:
         warning = alert(risks, 12, omitted)
+    if total and not (risks or omitted or errors):
+        warning = ALL_CLEAR
     if len(notices.encode()) <= 30_000:
         parts += ["\n".join(caution) if errors else "", warning, inventory if targets else ""]
     else:
@@ -443,15 +470,16 @@ def markdown(report, head=None):
     groups = {}
     for change in report["changes"]:
         groups.setdefault(tuple(change[k] for k in ("app", "env", "target")), []).append(change)
-    details = [f"<details><summary>Full diffs by environment ({len(groups)})</summary>"]
+    # One collapsible per environment, so each diff is a single click away.
+    details = ["#### Full diffs"]
     ranks = env_ranks(env for _, env, _ in groups)
     for (app, env, target), changes in sorted(groups.items(), key=lambda kv: ranks[kv[0][1]]):
-        heading = f"#### {code(app)} · {code(env)}"
+        summary = f"{code(app)} · {code(env)}"
         if target != f"{app}-{env}":
-            heading += f" (target {code(target)})"
-        details.append(heading)
-        details.extend(resource_detail(change) for change in changes)
-    details.append("</details>")
+            summary += f" (target {code(target)})"
+        summary += f" · {plural(len(changes), 'resource')}"
+        body = "\n\n".join(resource_detail(change) for change in changes)
+        details.append(f"<details><summary>{summary}</summary>\n\n{body}\n\n</details>")
     overview = top + "\n\n" + table
     full = "\n\n".join([overview, *details])
     if len(full.encode()) > 60_000:

@@ -159,23 +159,25 @@ Only the versioned redacted JSON envelope is uploaded, with one-day retention. T
 
 ## Example review
 
-Applying `examples/review.patch` produces the review below. Scan the table to find the application and environment you own, then expand the full diffs for the rendered change. This example raises replicas in production, so it has no warning box. A scale-down, a security change or a removal would add one above the table.
+Applying `examples/review.patch` produces the review below. Scan the table to find the application and environment you own, then expand that environment under **Full diffs** for the rendered change. This example only raises replicas, so it shows the all-clear line instead of a warning box. A scale-down, a security change or a removal would add a warning box above the table.
 
 ### Kubernetes manifest review
 
 **2 resources changed** · 2 apps · 1 environment
 
+✅ No risky changes found.
+
 | What changed | Where |
 |---|---|
 | Replicas 3 → 4 | <code>backend</code> · <code>production</code> |
 | Container image ghcr.io/example/backend&#58;1.0.0 → ghcr.io/example/backend&#58;1.1.0 | <code>backend</code> · <code>production</code> |
-| CPU and memory: <code>requests.cpu</code> 100m → 250m | <code>payments</code> · <code>production</code> |
+| CPU and memory: CPU 100m → 250m | <code>payments</code> · <code>production</code> |
 
-<details><summary>Full diffs by environment (2)</summary>
+#### Full diffs
 
-#### <code>backend</code> · <code>production</code>
+<details><summary><code>backend</code> · <code>production</code> · 1 resource</summary>
 
-<details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>backend</code></summary>
+**Modified · <code>Deployment.apps</code> / <code>production</code> / <code>backend</code>**
 
 ```diff
 --- a/rendered/backend-production/production/Deployment.apps/backend.yaml
@@ -202,9 +204,9 @@ Applying `examples/review.patch` produces the review below. Scan the table to fi
 
 </details>
 
-#### <code>payments</code> · <code>production</code>
+<details><summary><code>payments</code> · <code>production</code> · 1 resource</summary>
 
-<details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>payments</code></summary>
+**Modified · <code>Deployment.apps</code> / <code>production</code> / <code>payments</code>**
 
 ```diff
 --- a/rendered/payments-production/production/Deployment.apps/payments.yaml
@@ -217,8 +219,6 @@ Applying `examples/review.patch` produces the review below. Scan the table to fi
 +            cpu: 250m
              memory: 128Mi
 ```
-
-</details>
 
 </details>
 
