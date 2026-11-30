@@ -1,6 +1,6 @@
 # Kubernetes Manifest Semantic Diff
 
-See what a Helm or Kustomize pull request changes in the rendered Kubernetes objects. One PR comment leads with what needs a careful look, lists what changed and where, and keeps the full diffs collapsed below. Identical changes across environments collapse into one row, and Secret values are redacted. For example, changing a production Helm value from `100m` to `250m` appears as a CPU request change for that application and environment. Reformatting the values file produces a clean review. [See a review on GitHub](https://github.com/charalamposlamprou/kubernetes-manifest-semantic-diff/pull/1#issuecomment-7063159011)
+See what a Helm or Kustomize pull request changes in the rendered Kubernetes objects. One PR comment leads with what needs a careful look, lists what changed and where, and keeps the full diffs collapsed below. Identical changes across environments collapse into one row, and Secret values are redacted. For example, changing a production Helm value from `100m` to `250m` appears as a CPU request change for that application and environment. Reformatting the values file produces a clean review. [See a review on GitHub](https://github.com/charalamposlamprou/test-argocd/pull/3#issuecomment-7171238835)
 
 ## GitHub Actions setup
 
