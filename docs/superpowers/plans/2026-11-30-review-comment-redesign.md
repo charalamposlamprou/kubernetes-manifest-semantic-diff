@@ -57,13 +57,16 @@
 from fractions import Fraction
 from manifest_diff.risk import assess, parse_quantity, scale_down, security_field, switches
 
+
 def test_quantities():
     assert parse_quantity("500m") == parse_quantity("0.5") == Fraction(1, 2)
     assert parse_quantity("1Gi") == parse_quantity("1024Mi")
     assert parse_quantity("1e3") == parse_quantity("1k") == 1000
     assert parse_quantity("lots") is None and parse_quantity("") is None
 
+
 C = "spec.template.spec.containers[api]"
+
 
 def test_scale_down():
     assert scale_down("spec.replicas", "4", "2")
@@ -76,37 +79,61 @@ def test_scale_down():
     assert not scale_down(f"{C}.resources.requests.cpu", "∅", '"1"')
     assert not scale_down(f"{C}.image", '"a:2"', '"a:1"')
 
+
 def test_security_fields():
-    for leaf in ("securityContext.runAsUser", "hostNetwork", "hostPID", "hostIPC",
-                 "serviceAccountName", "automountServiceAccountToken", "volumes[data].hostPath.path"):
+    for leaf in (
+        "securityContext.runAsUser",
+        "hostNetwork",
+        "hostPID",
+        "hostIPC",
+        "serviceAccountName",
+        "automountServiceAccountToken",
+        "volumes[data].hostPath.path",
+    ):
         path = f"{C}.{leaf}" if leaf.startswith("security") else f"spec.template.spec.{leaf}"
         assert security_field(path), path
     assert not security_field(f"{C}.image")
 
+
 DEP = ("apps", "Deployment", "demo", "web")
+
 
 def test_secret_switch_is_one_security_entry():
     old, new = ("", "Secret", "demo", "s-aaa"), ("", "Secret", "demo", "s-bbb")
     ref = f"{C}.envFrom[0].secretRef.name"
-    changes = [(old, "Removed", []), (new, "Added", []), (DEP, "Modified", [(ref, '"s-aaa"', '"s-bbb"')])]
+    changes = [
+        (old, "Removed", []),
+        (new, "Added", []),
+        (DEP, "Modified", [(ref, '"s-aaa"', '"s-bbb"')]),
+    ]
     assert switches(changes) == {old: new}
     risks = assess("app", "prod", "t", True, changes, False)
     assert [r[0] for r in risks] == ["security"] and risks[0][7] == "s-bbb"
 
+
 def test_removed_target_folds_resources():
-    changes = [(("", "Service", "demo", "web"), "Removed", []), (DEP, "Removed", []),
-               (("", "Secret", "demo", "a"), "Removed", []), (("", "Secret", "demo", "b"), "Removed", [])]
+    changes = [
+        (("", "Service", "demo", "web"), "Removed", []),
+        (DEP, "Removed", []),
+        (("", "Secret", "demo", "a"), "Removed", []),
+        (("", "Secret", "demo", "b"), "Removed", []),
+    ]
     risks = assess("app", "prod", "t", True, changes, True)
     assert sorted(r[0] for r in risks) == ["removed", "security"]
     sec = next(r for r in risks if r[0] == "security")
     assert sec[5] == "" and sec[10] == "2 Secret"
 
+
 def test_scale_down_only_in_production_and_highest_category():
     rows = [("spec.replicas", "4", "2")]
     assert assess("a", "staging", "t", False, [(DEP, "Modified", rows)], False) == []
-    assert [r[0] for r in assess("a", "prod", "t", True, [(DEP, "Modified", rows)], False)] == ["scale-down"]
+    assert [r[0] for r in assess("a", "prod", "t", True, [(DEP, "Modified", rows)], False)] == [
+        "scale-down"
+    ]
     secret = ("", "Secret", "demo", "x")
-    assert [r[0] for r in assess("a", "dev", "t", False, [(secret, "Removed", [])], False)] == ["security"]
+    assert [r[0] for r in assess("a", "dev", "t", False, [(secret, "Removed", [])], False)] == [
+        "security"
+    ]
 ```
 
 - [ ] **Step 2: Run `pytest tests/test_risk.py -v`.** Expected: FAIL with `ModuleNotFoundError: manifest_diff.risk`.
@@ -163,9 +190,11 @@ def test_production_environments_key(tmp_path):
     (root / "app/kustomization.yaml").write_text("resources: []\n")
     (root / ".manifest-diff.yaml").write_text(
         "version: 1\nproductionEnvironments: [Live]\ntargets:\n"
-        "  - {name: a, type: kustomize, path: app, environment: Live}\n")
+        "  - {name: a, type: kustomize, path: app, environment: Live}\n"
+    )
     targets, _, prod = inventory(root)
     assert prod == frozenset({"live"}) and not targets["a"].discovered
+
 
 def test_discovered_targets_use_defaults(pair):
     for root in pair:
@@ -209,7 +238,9 @@ def test_discovered_targets_use_defaults(pair):
 
 ```python
 def test_prod_scale_down_and_removed_resources_raise_risks(pair, run):
-    edit(pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1")
+    edit(
+        pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1"
+    )
     rbac = pair[1] / "examples/backend/components/access/rbac.yaml"
     rbac.write_text(rbac.read_text().replace("verbs: [get]", "verbs: [get, list]"))
     out = run(pair)
@@ -217,17 +248,30 @@ def test_prod_scale_down_and_removed_resources_raise_risks(pair, run):
     assert ("scale-down", "production") in cats and ("security", "production") in cats
     assert not any(r[0] == "scale-down" and r[2] != "production" for r in out["risks"])
 
+
 def test_head_cannot_remove_production(pair, run):
     cfg = pair[1] / ".manifest-diff.yaml"
-    cfg.write_text(cfg.read_text().replace("version: 1\n", "version: 1\nproductionEnvironments: []\n"))
-    edit(pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1")
+    cfg.write_text(
+        cfg.read_text().replace("version: 1\n", "version: 1\nproductionEnvironments: []\n")
+    )
+    edit(
+        pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1"
+    )
     assert any(r[0] == "scale-down" for r in run(pair)["risks"])
 
+
 def test_removed_target_is_one_entry(pair, run):
-    configure(pair[1], [t for t in yaml.safe_load((pair[1] / ".manifest-diff.yaml").read_text())["targets"]
-                        if t["name"] != "backend-staging"])
+    configure(
+        pair[1],
+        [
+            t
+            for t in yaml.safe_load((pair[1] / ".manifest-diff.yaml").read_text())["targets"]
+            if t["name"] != "backend-staging"
+        ],
+    )
     removed = [r for r in run(pair)["risks"] if r[0] == "removed"]
     assert len(removed) == 1 and removed[0][3] == "backend-staging" and removed[0][5] == ""
+
 
 def test_secret_literal_never_in_risks(pair, run):
     for root in pair:
@@ -296,29 +340,44 @@ def test_identical_changes_collapse_into_one_row():
     rows = summary_rows(CHANGES, RISKS)
     probe = [r for r in rows if "Readiness probe" in r[0]]
     assert len(probe) == 1
-    assert probe[0][1] == "<code>payment</code>, <code>wallet</code> · <code>dev</code>, <code>staging</code>, <code>prod</code>"
+    assert (
+        probe[0][1]
+        == "<code>payment</code>, <code>wallet</code> · <code>dev</code>, <code>staging</code>, <code>prod</code>"
+    )
+
 
 def test_differing_values_list_each_place():
     replicas = next(r for r in summary_rows(CHANGES, RISKS) if r[0].startswith("Replicas"))
     assert "<code>staging</code> 2 → 3" in replicas[1] and "<code>prod</code> 3 → 4" in replicas[1]
 
+
 def test_configmap_switch_is_one_row():
     assert sum("ConfigMap" in r[0] for r in summary_rows(CHANGES, RISKS)) == 1
 
+
 def test_layout_order_and_alert():
     body = markdown(REPORT, "9ba30f8" + "0" * 33)
-    assert body.index("[!WARNING]") < body.index("| What changed | Where |") < body.index("Full diffs by environment (6)")
+    assert (
+        body.index("[!WARNING]")
+        < body.index("| What changed | Where |")
+        < body.index("Full diffs by environment (6)")
+    )
     assert "Secret" in body.split("| What changed")[0]
 
+
 def test_alert_caps_at_twenty():
-    many = [["removed", "a", "dev", "t", "", "Service", "ns", f"s{i}", "", "", ""] for i in range(25)]
+    many = [
+        ["removed", "a", "dev", "t", "", "Service", "ns", f"s{i}", "", "", ""] for i in range(25)
+    ]
     text = alert(many)
     assert text.count("\n> - ") == 21 and "+5 more" in text
+
 
 def test_truncated_report_keeps_alert():
     rep = {**REPORT, "truncated": True, "changes": []}
     body = markdown(rep)
     assert "[!WARNING]" in body and "exceed the review limit" in body
+
 
 def test_untrusted_text_is_encoded():
     bad = [["security", "<b>@x</b>", "dev", "t", "", "Secret", "ns", "|`x", "", "", ""]]
