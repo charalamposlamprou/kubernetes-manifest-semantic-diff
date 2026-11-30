@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .input import Problem, label, local, one, strings
+from .risk import PRODUCTION_DEFAULTS
 
 MARKERS = {"kustomization.yaml", "kustomization.yml", "Kustomization"}
 
@@ -23,6 +24,7 @@ class Target:
     kube_version: str
     apis: tuple
     cluster_scoped: tuple
+    discovered: bool = False
 
 
 def inventory_files(root):
@@ -110,15 +112,21 @@ def inventory(root):
     markers = inventory_files(root)
     cfg = root / ".manifest-diff.yaml"
     policy = ()
+    discovered = False
+    production = PRODUCTION_DEFAULTS
     if cfg.exists():
         data = one(cfg)
         if (
             type(data.get("version")) is not int
             or data["version"] != 1
-            or set(data) - {"version", "targets", "sensitivePaths"}
+            or set(data) - {"version", "targets", "sensitivePaths", "productionEnvironments"}
         ):
             raise Problem("Expected manifest-diff configuration version 1 and supported keys.")
         raw = data.get("targets")
+        if "productionEnvironments" in data:
+            production = frozenset(
+                label(x).lower() for x in strings(data["productionEnvironments"])
+            )
         policy = strings(data.get("sensitivePaths", []))
         if any(not re.fullmatch(r"(/([^~/]|~[01])+)+", p) or len(p) > 512 for p in policy):
             raise Problem(
@@ -126,6 +134,7 @@ def inventory(root):
             )
     else:
         raw = discover(root, markers)
+        discovered = True
     if type(raw) is not list or len(raw) > 128:
         raise Problem("Expected at most 128 rendering targets.")
     targets = {}
@@ -168,5 +177,6 @@ def inventory(root):
             label(item.get("kubeVersion", "1.32.0")),
             apis,
             tuple(tuple(key.split("/")) for key in cluster_scoped),
+            discovered,
         )
-    return targets, policy
+    return targets, policy, production

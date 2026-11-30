@@ -4,12 +4,35 @@ import json
 import re
 from collections import Counter
 from difflib import unified_diff
-from itertools import groupby
 from urllib.parse import quote
+
+from .risk import CATEGORIES, CONTAINER_FIELD, MAX_RISKS, plural, switches
 
 MARKER = "<!-- kubernetes-manifest-semantic-diff:v1 -->"
 STATUSES = ("Added", "Modified", "Removed")
 HUNK_HEADER = re.compile(r"@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@")
+MAX_ALERTS = 20
+SEGMENT = re.compile(r"[^.\[]*(?:\[[^\]]*\])*")
+POD_SPEC = re.compile(r"spec\.(?:jobTemplate\.spec\.)?template\.spec\.(.+)")
+SHORT_PREFIX = re.compile(r"(?:spec\.(?:jobTemplate\.spec\.)?template\.)?(?:spec\.)?")
+ENV_TIERS = (
+    {"dev", "development", "test", "qa", "sandbox", "demo"},
+    {"staging", "stage", "uat", "preprod", "pre-prod"},
+    {"prod", "production"},
+)
+# Field slots of resource-level risk entries, as opposed to field paths.
+RESOURCE_FIELDS = ("", "switch", "added", "removed", "modified")
+SECURITY_VERBS = {"added": "new", "removed": "removed", "modified": "changed"}
+LABELS = {"spec.replicas": "Replicas", "spec.minReadySeconds": "Minimum ready time"}
+CONTAINER_LABELS = {
+    "image": "Container image",
+    "readinessProbe": "Readiness probe",
+    "livenessProbe": "Liveness probe",
+    "startupProbe": "Startup probe",
+    "resources": "CPU and memory",
+    "env": "Environment variables",
+    "envFrom": "Environment variables",
+}
 
 
 def require(condition):
@@ -29,8 +52,11 @@ def words(value, n):
 def validate(report):
     require(
         type(report) is dict
-        and set(report) == {"counts", "targets", "changes", "errors", "truncated"}
+        and set(report)
+        == {"counts", "targets", "changes", "errors", "truncated", "risks", "risks_omitted"}
     )
+    omitted = report["risks_omitted"]
+    require(type(omitted) is int and 0 <= omitted <= 10_000_000)
     counts = report["counts"]
     require(
         type(counts) is dict
@@ -70,17 +96,23 @@ def validate(report):
     for entry in array(report["targets"], 256):
         words(entry, 2)
         require(entry[1] in ("Added", "Removed"))
+    for entry in array(report["risks"], MAX_RISKS):
+        words(entry, 11)
+        require(entry[0] in CATEGORIES)
     for entry in array(report["errors"], 256):
         words(entry, 3)
         require(entry[0] in ("base", "head"))
 
 
-def code(value):
+def escape(value):
     # Encode Markdown, HTML, pipes, mentions, bidi controls and line breaks.
-    content = "".join(
+    return "".join(
         c if c.isascii() and (c.isalnum() or c in " ._/-") else f"&#{ord(c)};" for c in value
     )
-    return "<code>" + content + "</code>"
+
+
+def code(value):
+    return "<code>" + escape(value) + "</code>"
 
 
 def literal(value):
@@ -142,83 +174,196 @@ def sensitive(change):
     )
 
 
-CONTAINER_FIELD = re.compile(
-    r"spec\.(?:jobTemplate\.spec\.)?(?:template\.spec\.)?"
-    r"(?:containers|initContainers)\[[^\]]+\]\.(.+)"
-)
+def plain(display, limit=80):
+    # A JSON display string as readable text: string quotes dropped, long values clipped.
+    try:
+        value = json.loads(display)
+    except ValueError:
+        value = None
+    return clip(value if isinstance(value, str) else display, limit)
 
 
-def field_highlight(path, before, after):
-    if path == "spec.replicas":
-        return f"Replicas {code(before)} → {code(after)}"
-    if path == "spec.minReadySeconds":
-        return "Minimum ready time"
+def clip(text, limit):
+    # Keep the head and the tail, where image tags and digests differ.
+    if len(text) <= limit:
+        return text
+    return text[: limit // 2] + "…" + text[len(text) - (limit - limit // 2 - 1) :]
+
+
+def env_ranks(envs):
+    # Natural environment order: dev-like, staging-like, prod-like, then unknown labels.
+    def tier(env):
+        return next((i for i, names in enumerate(ENV_TIERS) if env.lower() in names), 3)
+
+    ordered = sorted(dict.fromkeys(envs), key=tier)
+    return {env: i for i, env in enumerate(ordered)}
+
+
+def shown(display, limit=80):
+    return "removed" if display == "∅" else escape(literal(plain(display, limit)))
+
+
+def short_field(path):
     match = CONTAINER_FIELD.fullmatch(path)
     if match:
-        field = match[1]
-        if field.startswith(("resources.requests.", "resources.limits.")):
-            return "Resource requests/limits"
-        if field.startswith("readinessProbe."):
-            return "Readiness probe"
-        if re.fullmatch(r"envFrom\[\d+\]\.configMapRef\.name", field):
-            return "ConfigMap reference"
-        if field == "image":
-            return "Container image"
-    return code(path)
+        return match[1]
+    return path[SHORT_PREFIX.match(path).end() :] or path
 
 
-DEPLOYMENT_CONFIG_REF = re.compile(
-    r"spec\.template\.spec\.(?:(?:containers|initContainers)\[[^\]]+\]\."
-    r"(?:envFrom\[\d+\]\.configMapRef|env\[[^\]]+\]\.valueFrom\.configMapKeyRef)"
-    r"|volumes\[[^\]]+\]\.configMap)\.name"
-)
+def describe(path):
+    # Returns (family label, leaf, container name or None) for a field path.
+    match = CONTAINER_FIELD.fullmatch(path)
+    if match:
+        rest = match[1]
+        name = SEGMENT.match(rest)[0].split("[", 1)[0]
+        container = path[: match.start(1) - 2].split("[", 1)[1]
+        label = CONTAINER_LABELS.get(name) or code(name)
+        return label, rest[len(name) :].lstrip("."), container
+    pod = POD_SPEC.fullmatch(path)
+    if pod:
+        name = SEGMENT.match(pod[1])[0].split("[", 1)[0] or pod[1]
+        return code(name), pod[1][len(name) :].lstrip("."), None
+    family = SEGMENT.match(path)[0]
+    if path[len(family) :].startswith("."):
+        family += "." + SEGMENT.match(path[len(family) + 1 :])[0]
+    family = family or path
+    return LABELS.get(family) or code(family), path[len(family) :].lstrip("."), None
 
 
-def configmap_switches(changes):
-    # Names in field rows are JSON strings. Compare only against visible, same-target objects.
-    maps = {}
+def leaf_text(leaf, before, after):
+    name = code(leaf) + " " if leaf else ""
+    if before == after == "[redacted]":
+        return name + "changed (value hidden)"
+    if after == "∅":
+        return name + "removed"
+    if before == "∅":
+        return f"{name}→ {shown(after)}"
+    return f"{name}{shown(before)} → {shown(after)}"
+
+
+def render(leaves):
+    return ", ".join(leaf_text(*leaf) for leaf in leaves)
+
+
+def where_text(values, rank):
+    # Group places by app, rank environments, and let apps with identical lines share one.
+    # Values are raw leaf tuples, so lines merge on unclipped values and clip only at display.
+    by_app = {}
+    for (app, env), leaves in sorted(values.items(), key=lambda item: rank(*item[0])):
+        by_app.setdefault(app, []).append((env, leaves))
+    lines = {}
+    for app, envs in by_app.items():
+        lines.setdefault(tuple(envs), []).append(app)
+    joiner = "; " if any(", " in render(leaves) for leaves in values.values()) else ", "
+    return "<br>".join(
+        ", ".join(map(code, apps))
+        + " · "
+        + joiner.join(code(env) + (" " + render(leaves) if leaves else "") for env, leaves in envs)
+        for envs, apps in lines.items()
+    )
+
+
+def summary_rows(changes, risks):
+    apps = list(dict.fromkeys([*(c["app"] for c in changes), *(e[1] for e in risks)]))
+    envs = env_ranks([*(c["env"] for c in changes), *(e[2] for e in risks)])
+
+    def rank(app, env):
+        return apps.index(app), envs[env]
+
+    risky = {(tuple(e[3:8]), None if e[8] in RESOURCE_FIELDS else e[8]) for e in risks}
+    idents = {ident for ident, _ in risky}
+    rows = {}
+
+    def add(key, label, place, order, touched, leaf=None):
+        row = rows.setdefault(key, {"label": label, "places": {}, "risky": False, "order": order})
+        row["order"] = min(row["order"], order)
+        row["risky"] |= touched
+        leaves = row["places"].setdefault(place, [])
+        if leaf and leaf not in leaves:
+            leaves.append(leaf)
+
+    by_target = {}
     for change in changes:
-        group, kind, ns, name = change["resource"]
-        if (group, kind) == ("", "ConfigMap") and ns and "[redacted]" not in (ns, name):
-            maps[change["status"], ns, json.dumps(name, ensure_ascii=False)] = tuple(
-                change["resource"]
-            )
-
-    paired = set()
-    switches = {}
-    for change in changes:
-        group, kind, ns, name = resource = tuple(change["resource"])
-        if (group, kind, change["status"]) != ("apps", "Deployment", "Modified"):
-            continue
-        for field, before, after in change["fields"]:
-            if before == after or not DEPLOYMENT_CONFIG_REF.fullmatch(field):
+        by_target.setdefault(change["target"], []).append(change)
+    for target, items in by_target.items():
+        paired, refs = switches([(c["resource"], c["status"], c["fields"]) for c in items])
+        halves = {*paired, *paired.values()}
+        for change in items:
+            resource = tuple(change["resource"])
+            kind = resource[1]
+            place = (change["app"], change["env"])
+            ident = (target, *resource)
+            touched = (ident, None) in risky
+            status = change["status"]
+            if status != "Modified":
+                if resource not in halves:
+                    label = f"{code(kind)} {status.lower()}"
+                    add(("status", kind, status), label, place, (0, ""), ident in idents)
                 continue
-            old = maps.get(("Removed", ns, before))
-            new = maps.get(("Added", ns, after))
-            if old and new:
-                paired.update((old, new))
-                switches[resource, field] = f"Deployment {code(name)} switches to a new ConfigMap"
-    return paired, switches
+            containers = {describe(row[0])[2] for row in change["fields"]} - {None}
+            for path, before, after in change["fields"]:
+                hit = touched or (ident, path) in risky
+                new = refs.get((resource, path))
+                if new:
+                    label = f"{new[1]} content changed (new generated name)"
+                    add(("switch", new[1]), label, place, (0, ""), hit or (target, *new) in idents)
+                    continue
+                label, leaf, container = describe(path)
+                if container and len(containers) > 1:
+                    leaf = f"{container}.{leaf}" if leaf else container
+                add(("field", kind, label), label, place, (1, path), hit, (leaf, before, after))
+
+    kinds = Counter(key[2] for key in rows if key[0] == "field")
+    result = []
+    for key, row in sorted(rows.items(), key=lambda kv: (not kv[1]["risky"], kv[1]["order"])):
+        label = row["label"]
+        if key[0] == "field" and kinds[label] > 1:
+            label += f" ({code(key[1])})"
+        values = {place: tuple(leaves) for place, leaves in row["places"].items()}
+        if len(set(values.values())) > 1:
+            result.append((label, where_text(values, rank)))
+            continue
+        leaves = next(iter(values.values()))
+        if leaves:
+            label += (": " if any(leaf for leaf, _, _ in leaves) else " ") + render(leaves)
+        result.append((label, where_text(dict.fromkeys(values, ()), rank)))
+    return result
 
 
-def review_highlights(changes):
-    paired, switches = configmap_switches(changes)
-    labels = dict.fromkeys(switches.values())
-    for change in changes:
-        resource = tuple(change["resource"])
-        kind = resource[1]
-        if change["status"] != "Modified" and resource not in paired:
-            labels[f"{code(kind)} {change['status'].lower()}"] = None
-        for path, before, after in change["fields"]:
-            if (resource, path) not in switches:
-                labels[field_highlight(path, before, after)] = None
-    highlights = list(labels)
-    shown = highlights[:6]
-    if len(highlights) > len(shown):
-        shown.append(f"+{len(highlights) - len(shown)} more")
-    if any(sensitive(change) for change in changes):
-        shown.insert(0, "**security-sensitive**")
-    return " · ".join(shown) or "See resource details"
+def risk_line(entry, limit):
+    category, app, env, target, _group, kind, _ns, name, field, before, after = entry
+
+    def c(value):
+        # The same encoding as table values, so control and bidi characters stay inert.
+        return "<code>" + escape(literal(clip(value, limit))) + "</code>"
+
+    def values():
+        old = "" if before == "∅" else c(plain(before, limit)) + " "
+        return f"{c(short_field(field))} {old}→ {c(plain(after, limit))}"
+
+    if category == "security":
+        if not kind:
+            text = f"Security: removes {c(after)}"
+        elif field == "switch":
+            text = f"Security: Secret content changed (new generated name) {c(name)}"
+        elif field in SECURITY_VERBS:
+            text = f"Security: {SECURITY_VERBS[field]} {c(kind)} {c(name)}"
+        else:
+            text = f"Security: {c(kind)} {c(name)}" + (" " + values() if field else "")
+    elif category == "scale-down":
+        text = "Scale down: " + values()
+    else:
+        text = f"Removed: {c(kind)} {c(name)}" if kind else f"Removed: target {c(target)}"
+    return f"> - {text} · {c(app)} · {c(env)}"
+
+
+def alert(risks, limit=80, omitted=0):
+    lines = ["> [!WARNING]", "> **Needs a careful look**"]
+    lines.extend(risk_line(entry, limit) for entry in risks[:MAX_ALERTS])
+    more = max(0, len(risks) - MAX_ALERTS) + omitted
+    if more:
+        lines.append(f"> - +{more} more")
+    return "\n".join(lines)
 
 
 def resource_detail(change):
@@ -230,7 +375,7 @@ def resource_detail(change):
     if sensitive(change):
         title += " · security-sensitive"
     sections = []
-    if change["fields"]:
+    if change["fields"] and not change.get("hunks"):
         sections.append(
             "| Field | Before | After |\n|---|---|---|\n"
             + "\n".join(
@@ -248,62 +393,63 @@ def resource_detail(change):
 
 def markdown(report, head=None):
     validate(report)
-    counts = report["counts"]
-    total = sum(counts.values())
-    headline = [MARKER, "### Kubernetes Manifest Semantic Diff"]
-    if report["errors"]:
-        headline.append("**Comparison incomplete.** Failed targets are excluded from the counts.")
-    if total or report["errors"]:
-        statuses = " · ".join(f"{counts[s]} {s.lower()}" for s in STATUSES)
-        headline.append(f"**{total} resource change{'s' if total != 1 else ''}** · {statuses}")
+    total = sum(report["counts"].values())
+    errors, risks, targets = report["errors"], report["risks"], report["targets"]
+    omitted = report["risks_omitted"]
+    places = {(c["app"], c["env"]) for c in report["changes"]} | {(e[1], e[2]) for e in risks}
+    parts = [MARKER, "### Kubernetes manifest review"]
+    if total or errors or risks or omitted:
+        line = f"**{plural(total, 'resource')} changed**"
+        if places:
+            apps = len({app for app, _ in places})
+            envs = len({env for _, env in places})
+            line += f" · {plural(apps, 'app')} · {plural(envs, 'environment')}"
+        parts.append(line + (f" · head {code(head[:7])}" if head else ""))
     else:
-        headline.append("No semantic changes found in rendered resources.")
-    if head:
-        headline.append("Reviewed head " + code(head))
-    summary = "\n\n".join(headline)
-    notices = []
-    if report["errors"]:
-        notices.append(
-            "\n".join(
-                f"- {code(side)} / {code(name)} — {code(message)}"
-                for side, name, message in report["errors"]
-            )
-        )
-    if report["targets"]:
-        notices.append(
-            "**Target inventory**\n\n"
-            + "\n".join(f"- {status} {code(name)}" for name, status in report["targets"])
-        )
-    with_notices = "\n\n".join([summary, *notices])
-    if len(with_notices.encode()) <= 45_000:
-        summary = with_notices
+        parts.append("No semantic changes found in rendered resources.")
+        if head:
+            parts.append(f"Reviewed head {code(head[:7])}")
+    caution = [
+        "> [!CAUTION]",
+        "> Comparison incomplete. Failed targets are excluded from the counts.",
+    ]
+    caution += [
+        f"> - {code(side)} / {code(name)} — {code(message)}" for side, name, message in errors
+    ]
+    inventory = "**Target inventory**\n\n" + "\n".join(
+        f"- {status} {code(name)}" for name, status in targets
+    )
+    notices = ("\n".join(caution) if errors else "") + "\n\n" + (inventory if targets else "")
+    warning = alert(risks, omitted=omitted) if risks or omitted else ""
+    if len(warning.encode()) > 20_000:
+        warning = alert(risks, 12, omitted)
+    if len(notices.encode()) <= 30_000:
+        parts += ["\n".join(caution) if errors else "", warning, inventory if targets else ""]
     else:
-        summary += f"\n\n{len(report['errors'])} errors and {len(report['targets'])} inventory changes. See the redacted artifact."
+        count = (
+            f"{len(errors)} errors and {len(targets)} inventory changes. See the redacted artifact."
+        )
+        parts += ["\n".join([*caution[:2], "> " + count]) if errors else count, warning]
+    top = "\n\n".join(part for part in parts if part)
     limit_note = "\n\nField details exceed the review limit. Narrow the target set for a detailed comparison."
     if report["truncated"]:
-        return summary + limit_note
+        return top + limit_note
     if not report["changes"]:
-        return summary
+        return top
 
-    def grouping(change):
-        return tuple(change[k] for k in ("app", "env", "target"))
-
-    table = [
-        "| Application | Environment | Target | Resources | Changes to inspect |",
-        "|---|---|---|---:|---|",
-    ]
-    details = []
-    for (app, env, target), items in groupby(sorted(report["changes"], key=grouping), grouping):
-        changes = list(items)
-        table.append(
-            f"| {code(app)} | {code(env)} | {code(target)} | {len(changes)} | {review_highlights(changes)} |"
-        )
-        details.append(f"#### {code(app)} / {code(env)} · {code(target)}")
+    rows = summary_rows(report["changes"], risks)
+    table = "| What changed | Where |\n|---|---|\n" + "\n".join(f"| {w} | {p} |" for w, p in rows)
+    groups = {}
+    for change in report["changes"]:
+        groups.setdefault(tuple(change[k] for k in ("app", "env", "target")), []).append(change)
+    details = [f"<details><summary>Full diffs by environment ({len(groups)})</summary>"]
+    ranks = env_ranks(env for _, env, _ in groups)
+    for (app, env, target), changes in sorted(groups.items(), key=lambda kv: ranks[kv[0][1]]):
+        details.append(f"#### {code(app)} · {code(env)} · {code(target)}")
         details.extend(resource_detail(change) for change in changes)
-    overview = summary + "\n\n" + "\n".join(table)
+    details.append("</details>")
+    overview = top + "\n\n" + table
     full = "\n\n".join([overview, *details])
     if len(full.encode()) > 60_000:
-        return (
-            overview if len((overview + limit_note).encode()) <= 60_000 else summary
-        ) + limit_note
+        return (overview if len((overview + limit_note).encode()) <= 60_000 else top) + limit_note
     return full

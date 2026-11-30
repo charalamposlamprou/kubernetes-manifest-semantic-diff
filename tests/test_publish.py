@@ -16,6 +16,8 @@ REPORT = {
     "errors": [],
     "targets": [],
     "truncated": False,
+    "risks": [],
+    "risks_omitted": 0,
 }
 
 
@@ -35,7 +37,7 @@ class Service:
             "head": {"sha": CTX["head"]},
             "base": {"sha": CTX["base"], "repo": {"full_name": CTX["repo"]}},
         }
-        self.raw, digest = pack({"version": 1, "context": CTX, "report": REPORT})
+        self.raw, digest = pack({"version": 2, "context": CTX, "report": REPORT})
         self.run = {
             "id": 12,
             "run_attempt": 1,
@@ -134,7 +136,7 @@ def test_reject_archive_names(path):
 
 @pytest.mark.parametrize("key", list(CTX))
 def test_envelope_binding(key):
-    raw, digest = pack({"version": 1, "context": {**CTX, key: "wrong"}, "report": REPORT})
+    raw, digest = pack({"version": 2, "context": {**CTX, key: "wrong"}, "report": REPORT})
     with pytest.raises(ValueError):
         unpack(raw, digest, CTX)
 
@@ -189,3 +191,28 @@ def test_context(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setenv(k, v)
     assert context() == CTX
+
+
+def test_envelope_version_one_rejected():
+    raw, digest = pack({"version": 1, "context": CTX, "report": REPORT})
+    with pytest.raises(ValueError):
+        unpack(raw, digest, CTX)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [["security"] + [""] * 9, ["other"] + [""] * 10],
+)
+def test_malformed_risk_entry_rejected(entry):
+    with pytest.raises(ValueError):
+        validate({**REPORT, "risks": [entry]})
+
+
+@pytest.mark.parametrize("omitted", [None, -1, 10_000_001, True, 1.0, "0"])
+def test_risks_omitted_is_a_bounded_int(omitted):
+    report = {k: v for k, v in REPORT.items() if k != "risks_omitted"}
+    if omitted is not None:
+        report["risks_omitted"] = omitted
+    with pytest.raises(ValueError):
+        validate(report)
+    validate({**REPORT, "risks_omitted": 10_000_000})

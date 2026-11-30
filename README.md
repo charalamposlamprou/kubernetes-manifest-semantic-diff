@@ -1,6 +1,6 @@
 # Kubernetes Manifest Semantic Diff
 
-See what a Helm or Kustomize pull request changes in the rendered Kubernetes objects. One PR comment groups changes by application and environment, shows field-level diffs, and redacts Secret values. For example, changing a production Helm value from `100m` to `250m` appears under the affected Deployment’s CPU request. Reformatting the values file produces a clean review. [See a review on GitHub](https://github.com/charalamposlamprou/kubernetes-manifest-semantic-diff/pull/1#issuecomment-7063159011)
+See what a Helm or Kustomize pull request changes in the rendered Kubernetes objects. One PR comment leads with what needs a careful look, lists what changed and where, and keeps the full diffs collapsed below. Identical changes across environments collapse into one row, and Secret values are redacted. For example, changing a production Helm value from `100m` to `250m` appears as a CPU request change for that application and environment. Reformatting the values file produces a clean review. [See a review on GitHub](https://github.com/charalamposlamprou/kubernetes-manifest-semantic-diff/pull/1#issuecomment-7063159011)
 
 ## GitHub Actions setup
 
@@ -56,6 +56,19 @@ flowchart LR
 ```
 
 The review workflow runs on opened, reopened and synchronize events. Each target renders independently on both sides. A missing target counts as an inventory change, even if it renders zero objects. A failed target contributes a diagnostic and no resource counts. Other successfully rendered targets can still report changes. A configuration error invalidates the inventory comparison. The publishing job marks incomplete comparisons as failed after posting the diagnostic.
+
+The comment is risk-first. Errors appear in a caution box at the top, followed by a warning box for changes that deserve a second look, a table of what changed and where, and one collapsed section with the full diffs by environment. A change that is identical in several environments is one row with every place that has it.
+
+### What triggers a warning
+
+- Security changes anywhere: Secrets, RBAC objects, NetworkPolicies and admission webhook configurations that are added, removed or changed, plus changes to `securityContext`, host namespace fields, `serviceAccountName`, `automountServiceAccountToken` and `hostPath` volumes.
+- New workloads that run a privileged container, allow privilege escalation, use the host network, PID or IPC namespace, or mount a `hostPath` volume.
+- A drop in replicas, or in a container's CPU or memory requests or limits, in a production environment.
+- Removed resources, including every resource of a removed target. When a workload switches from one generated ConfigMap or Secret name to another, the old object is not reported as a removal; the switch shows as one "content changed (new generated name)" row, and a Secret switch is still a security warning.
+
+Fields matched by `sensitivePaths` still raise these warnings, but the warning shows `[redacted]` instead of their values.
+
+An environment counts as production when its label is listed in `productionEnvironments` (default `prod` and `production`, compared case-insensitively). For automatically discovered targets, a `prod` or `production` path segment also counts. The effective set is the union of both revisions, so a pull request can add production environments but cannot remove them.
 
 ## Try the sample
 
@@ -118,6 +131,7 @@ targets:
 | `kubeVersion`, `apiVersions` | Helm capability inputs. Default Kubernetes version is `1.32.0`. API entries extend Helm's built-in capabilities. |
 | `clusterScoped` | Target-local `group/Kind` entries for external cluster-scoped CRDs. CRDs included in the render supply their own scope. |
 | `sensitivePaths` | Absolute JSON pointers into individual objects. A segment of `*` matches one key or list index. Use `~1` for a literal slash and `~0` for a tilde. The policy is the union of both revisions. |
+| `productionEnvironments` | Environment labels treated as production for scale-down warnings. Defaults to `prod` and `production`. Either revision can add labels; neither can remove the other's. |
 | `targets: []` | An explicitly empty inventory. Automatic discovery stays disabled. |
 
 Without a config, discovery looks for `kustomization.yaml`, `kustomization.yml`, `Kustomization`, and `Chart.yaml`. It follows local Kustomize resource/base/component references to exclude referenced bases, excludes components as standalone targets, and skips library and vendored Helm subcharts. Disjoint deployable roots become separate targets. Overlapping roots, name collisions, cycles, and competing kustomization filenames require an explicit selection or a repository fix. Declare an inventory when a repository also contains independent examples, fixtures or charts that should stay out of deployment reviews. Renaming a target appears as a removal and an addition.
@@ -145,25 +159,23 @@ Only the versioned redacted JSON envelope is uploaded, with one-day retention. T
 
 ## Example review
 
-Applying `examples/review.patch` produces the review below. Scan the overview to find the application and environment you own. Expand a resource for its before/after values and its rendered diff. “Absent” means the field was omitted from that revision.
+Applying `examples/review.patch` produces the review below. Scan the table to find the application and environment you own, then expand the full diffs for the rendered change. This example raises replicas in production, so it has no warning box. A scale-down, a security change or a removal would add one above the table.
 
-### Kubernetes Manifest Semantic Diff
+### Kubernetes manifest review
 
-**2 resource changes** · 0 added · 2 modified · 0 removed
+**2 resources changed** · 2 apps · 1 environment
 
-| Application | Environment | Target | Resources | Changes to inspect |
-|---|---|---|---:|---|
-| <code>backend</code> | <code>production</code> | <code>backend-production</code> | 1 | Replicas <code>3</code> → <code>4</code> · Container image |
-| <code>payments</code> | <code>production</code> | <code>payments-production</code> | 1 | Resource requests/limits |
+| What changed | Where |
+|---|---|
+| Replicas 3 → 4 | <code>backend</code> · <code>production</code> |
+| Container image ghcr.io/example/backend&#58;1.0.0 → ghcr.io/example/backend&#58;1.1.0 | <code>backend</code> · <code>production</code> |
+| CPU and memory: <code>requests.cpu</code> 100m → 250m | <code>payments</code> · <code>production</code> |
 
-#### <code>backend</code> / <code>production</code> · <code>backend-production</code>
+<details><summary>Full diffs by environment (2)</summary>
+
+#### <code>backend</code> · <code>production</code> · <code>backend-production</code>
 
 <details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>backend</code></summary>
-
-| Field | Before | After |
-|---|---|---|
-| <code>spec.replicas</code> | <code>3</code> | <code>4</code> |
-| <code>spec.template.spec.containers&#91;backend&#93;.image</code> | <code>&#34;ghcr.io/example/backend&#58;1.0.0&#34;</code> | <code>&#34;ghcr.io/example/backend&#58;1.1.0&#34;</code> |
 
 ```diff
 --- a/rendered/backend-production/production/Deployment.apps/backend.yaml
@@ -190,13 +202,9 @@ Applying `examples/review.patch` produces the review below. Scan the overview to
 
 </details>
 
-#### <code>payments</code> / <code>production</code> · <code>payments-production</code>
+#### <code>payments</code> · <code>production</code> · <code>payments-production</code>
 
 <details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>payments</code></summary>
-
-| Field | Before | After |
-|---|---|---|
-| <code>spec.template.spec.containers&#91;payments&#93;.resources.requests.cpu</code> | <code>&#34;100m&#34;</code> | <code>&#34;250m&#34;</code> |
 
 ```diff
 --- a/rendered/payments-production/production/Deployment.apps/payments.yaml
@@ -212,7 +220,9 @@ Applying `examples/review.patch` produces the review below. Scan the overview to
 
 </details>
 
-Failed targets appear above the overview and are excluded from resource counts. Protected fields stay redacted. When details exceed the comment limit, the overview is kept if it fits. Truncated artifacts show totals and a limit notice.
+</details>
+
+Errors appear in a caution box above everything else, and failed targets are excluded from resource counts. Protected fields stay redacted. When details exceed the comment limit, the table is kept if it fits. Truncated artifacts show totals and a limit notice.
 
 ## Development and validation
 
@@ -225,7 +235,7 @@ actionlint
 python -m build
 ```
 
-Install `build` separately for the optional package build. Tests invoke the pinned native Helm and Kustomize executables and exercise embedded chart dependencies, hooks, CRDs, overlays, ordered values, discovery, normalization, redaction, artifact validation, comment reconciliation, and an exhaustive 28-point requirements matrix. Main CI additionally runs the Docker production path and checksum-verified actionlint 1.7.12. Regenerate dependency locks using `uv pip compile --universal --python-version 3.12 --generate-hashes` on the respective `.in` files.
+Install `build` separately for the optional package build. Tests invoke the pinned native Helm and Kustomize executables and exercise embedded chart dependencies, hooks, CRDs, overlays, ordered values, discovery, normalization, redaction, artifact validation, comment reconciliation, and an exhaustive 28-point requirements matrix. CI additionally runs the Docker production path and checksum-verified actionlint 1.7.12. Regenerate dependency locks using `uv pip compile --universal --python-version 3.12 --generate-hashes` on the respective `.in` files.
 
 The [integration tests](tests/test_integration.py) exercise real charts and overlays. The [behavior matrix](tests/test_coverage_matrix.py) covers 28 review scenarios, and the [publisher tests](tests/test_publish.py) cover artifact provenance and comment updates.
 
