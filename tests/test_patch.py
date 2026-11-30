@@ -23,6 +23,23 @@ def test_context_does_not_leak_literal_learned_from_a_later_target(pair, run):
     assert any("[redacted]" in line for c in report["changes"] for line in c["hunks"])
 
 
+def test_short_secret_literal_redacts_only_whole_values(pair, run):
+    for root in pair:
+        values = root / "examples/payments/values.yaml"
+        values.write_text(values.read_text().replace("fixture-payments-only", "v1.1"))
+    production = pair[1] / "examples/environments/production/payments.yaml"
+    production.write_text(production.read_text() + 'tag: "v1.1"\nmemory: v1.1\n')
+    report = run(pair)
+    assert not report["errors"]
+    rows = {r[0]: r[1:] for c in report["changes"] for r in c["fields"]}
+    container = "spec.template.spec.containers[payments]"
+    assert rows[f"{container}.image"][1] == '"ghcr.io/example/payments:v1.1"'
+    assert rows[f"{container}.resources.limits.memory"] == ['"256Mi"', "[redacted]"]
+    lines = [line for c in report["changes"] for line in c["hunks"]]
+    assert "+        image: ghcr.io/example/payments:v1.1" in lines
+    assert not any(line.endswith(" v1.1") and "memory" in line for line in lines)
+
+
 def test_patch_respects_list_ordering():
     a = {
         "spec": {

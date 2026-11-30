@@ -8,6 +8,7 @@ from .patch import capture_pair, yaml_hunks
 from .semantic import encoded, fields, flatten, index
 
 STATUSES = ("Added", "Modified", "Removed")
+MIN_SUBSTRING = 8
 
 
 def compare(base, head, renderer):
@@ -114,10 +115,15 @@ def compare(base, head, renderer):
                     snapshots.append((report["changes"][-1], pair, group, kind))
                     remaining_context -= sum(map(len, pair))
     # Also suppress repeated literals outside designated paths, including JSON-escaped forms.
-    literals = sorted(known | {encoded(v)[1:-1] for v in known}, key=len, reverse=True)
+    # Short values such as "1" or "true" occur inside unrelated text, so they match whole values.
+    long = {v for v in known if len(v) >= MIN_SUBSTRING}
+    exact = {f for v in known - long for f in (v, encoded(v))}
+    literals = sorted(long | {encoded(v)[1:-1] for v in long}, key=len, reverse=True)
 
     def scrub(item):
         if isinstance(item, str):
+            if item in exact:
+                return "[redacted]"
             for literal in literals:
                 if literal and literal in item:
                     return "[redacted]"
