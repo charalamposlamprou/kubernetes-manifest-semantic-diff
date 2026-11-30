@@ -409,3 +409,23 @@ def test_all_clear_line_only_when_nothing_is_risky():
     assert ALL_CLEAR not in markdown(REPORT)
     assert ALL_CLEAR not in markdown({**safe, "errors": [["head", "t", "Renderer failed."]]})
     assert ALL_CLEAR not in markdown({**safe, "risks_omitted": 3})
+
+
+def test_seconds_fields_show_their_unit():
+    labels = [r[0] for r in summary_rows(CHANGES, RISKS)]
+    probe = next(label for label in labels if label.startswith("Readiness probe"))
+    assert (
+        probe
+        == "Readiness probe: <code>periodSeconds</code> → 5s, <code>timeoutSeconds</code> → 2s"
+    )
+    ready = [["spec.minReadySeconds", "∅", "5"], ["spec.replicas", "1", "2"]]
+    rows = [
+        r[0]
+        for r in summary_rows(
+            [change("a", "dev", ["apps", "Deployment", "ns", "x"], fields=ready)], []
+        )
+    ]
+    assert "Minimum ready time → 5s" in rows and "Replicas 1 → 2" in rows
+    hidden = [["spec.minReadySeconds", "[redacted]", "[redacted]"]]
+    rows = summary_rows([change("a", "dev", ["apps", "Deployment", "ns", "x"], fields=hidden)], [])
+    assert rows[0][0] == "Minimum ready time changed (value hidden)"
