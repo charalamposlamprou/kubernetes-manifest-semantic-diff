@@ -32,7 +32,7 @@ DEPLOYMENT_CONFIG_REF = re.compile(
     r"|volumes\[[^\]]+\]\.(?:configMap\.name|secret\.secretName))"
 )
 QUANTITY = re.compile(
-    r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?"
+    r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?"
 )
 SUFFIXES = {
     "n": Fraction(1, 10**9),

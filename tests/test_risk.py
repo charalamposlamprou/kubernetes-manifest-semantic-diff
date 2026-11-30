@@ -91,3 +91,8 @@ def test_scale_down_only_in_production_and_highest_category():
     assert [r[0] for r in assess("a", "dev", "t", False, [(secret, "Removed", [])], False)] == [
         "security"
     ]
+
+
+def test_huge_exponent_is_unparseable_and_warns():
+    assert parse_quantity("1e999999999") is None
+    assert scale_down(f"{C}.resources.limits.cpu", '"4"', '"1e999999999"')
