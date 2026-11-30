@@ -26,7 +26,7 @@ def main():
             from .publish import context
 
             args.artifact.write_text(
-                json.dumps({"version": 1, "context": context(), "report": report}, allow_nan=False)
+                json.dumps({"version": 2, "context": context(), "report": report}, allow_nan=False)
             )
         else:
             print(markdown(report))

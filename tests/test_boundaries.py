@@ -20,7 +20,7 @@ def test_cli_native_and_artifact(pair, monkeypatch, tmp_path, capsys):
     dest = tmp_path / "report.json"
     monkeypatch.setattr(sys, "argv", [*sys.argv, "--artifact", str(dest)])
     monkeypatch.setattr("manifest_diff.publish.context", lambda: {"run": 1})
-    assert main() == 0 and json.loads(dest.read_text())["version"] == 1
+    assert main() == 0 and json.loads(dest.read_text())["version"] == 2
     monkeypatch.setattr(sys, "argv", ["manifest-diff", str(tmp_path / "missing"), str(tmp_path)])
     assert main() == 2 and "could not complete" in capsys.readouterr().err
 
@@ -137,6 +137,7 @@ def test_large_summary_retains_counts():
         "errors": [["base", "t", "é" * 500] for _ in range(100)],
         "targets": [],
         "truncated": True,
+        "risks": [],
     }
     comment = markdown(result, "a" * 40)
     assert "5 added" in comment and len(comment.encode()) < 60_000

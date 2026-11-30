@@ -233,3 +233,49 @@ def test_production_environments_validation(tmp_path):
         "version: 1\nproductionEnvironments: []\ntargets: []\n"
     )
     assert inventory(tmp_path)[2] == frozenset()
+
+
+def test_prod_scale_down_and_removed_resources_raise_risks(pair, run):
+    edit(
+        pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1"
+    )
+    rbac = pair[1] / "examples/backend/components/access/rbac.yaml"
+    rbac.write_text(rbac.read_text().replace("verbs: [get]", "verbs: [get, list]"))
+    out = run(pair)
+    cats = {(r[0], r[2]) for r in out["risks"]}
+    assert ("scale-down", "production") in cats and ("security", "production") in cats
+    assert not any(r[0] == "scale-down" and r[2] != "production" for r in out["risks"])
+
+
+def test_head_cannot_remove_production(pair, run):
+    cfg = pair[1] / ".manifest-diff.yaml"
+    cfg.write_text(
+        cfg.read_text().replace("version: 1\n", "version: 1\nproductionEnvironments: []\n")
+    )
+    edit(
+        pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1"
+    )
+    assert any(r[0] == "scale-down" for r in run(pair)["risks"])
+
+
+def test_removed_target_is_one_entry(pair, run):
+    configure(
+        pair[1],
+        [
+            t
+            for t in yaml.safe_load((pair[1] / ".manifest-diff.yaml").read_text())["targets"]
+            if t["name"] != "backend-staging"
+        ],
+    )
+    removed = [r for r in run(pair)["risks"] if r[0] == "removed"]
+    assert len(removed) == 1 and removed[0][3] == "backend-staging" and removed[0][5] == ""
+
+
+def test_secret_literal_never_in_risks(pair, run):
+    for root in pair:
+        values = root / "examples/payments/values.yaml"
+        values.write_text(values.read_text().replace("fixture-payments-only", "1"))
+    edit(pair[1] / "examples/environments/production/payments.yaml", "replicas: 3", "replicas: 1")
+    out = run(pair)
+    entry = next(r for r in out["risks"] if r[0] == "scale-down")
+    assert entry[10] == "[redacted]"

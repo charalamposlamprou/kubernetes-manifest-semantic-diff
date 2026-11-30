@@ -96,3 +96,8 @@ def test_scale_down_only_in_production_and_highest_category():
 def test_huge_exponent_is_unparseable_and_warns():
     assert parse_quantity("1e999999999") is None
     assert scale_down(f"{C}.resources.limits.cpu", '"4"', '"1e999999999"')
+
+
+def test_oversized_mantissa_is_unparseable():
+    assert parse_quantity("9" * 100000) is None
+    assert scale_down(f"{C}.resources.limits.cpu", '"4"', '"' + "9" * 100000 + '"')

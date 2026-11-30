@@ -406,6 +406,7 @@ def test_23_oversized_reports():
         "errors": [],
         "targets": [],
         "truncated": True,
+        "risks": [],
     }
     comment = markdown(big_report, "1234567890abcdef1234567890abcdef12345678")
     assert len(comment.encode("utf-8")) <= 60_000
@@ -491,6 +492,7 @@ def test_25_repeated_workflow_execution():
         "errors": [],
         "targets": [],
         "truncated": False,
+        "risks": [],
     }
     expected_body = markdown(test_report, ctx["head"])
 
@@ -750,9 +752,10 @@ def _pack_test_artifact(ctx, rep=None):
             "errors": [],
             "targets": [],
             "truncated": False,
+            "risks": [],
         }
     sink = io.BytesIO()
     with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("report.json", json.dumps({"version": 1, "context": ctx, "report": rep}))
+        z.writestr("report.json", json.dumps({"version": 2, "context": ctx, "report": rep}))
     raw = sink.getvalue()
     return raw, "sha256:" + hashlib.sha256(raw).hexdigest()

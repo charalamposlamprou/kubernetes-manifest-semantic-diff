@@ -7,7 +7,7 @@ from difflib import unified_diff
 from itertools import groupby
 from urllib.parse import quote
 
-from .risk import CONTAINER_FIELD, DEPLOYMENT_CONFIG_REF
+from .risk import CATEGORIES, CONTAINER_FIELD, DEPLOYMENT_CONFIG_REF, MAX_RISKS
 
 MARKER = "<!-- kubernetes-manifest-semantic-diff:v1 -->"
 STATUSES = ("Added", "Modified", "Removed")
@@ -31,7 +31,7 @@ def words(value, n):
 def validate(report):
     require(
         type(report) is dict
-        and set(report) == {"counts", "targets", "changes", "errors", "truncated"}
+        and set(report) == {"counts", "targets", "changes", "errors", "truncated", "risks"}
     )
     counts = report["counts"]
     require(
@@ -72,6 +72,9 @@ def validate(report):
     for entry in array(report["targets"], 256):
         words(entry, 2)
         require(entry[1] in ("Added", "Removed"))
+    for entry in array(report["risks"], MAX_RISKS):
+        words(entry, 11)
+        require(entry[0] in CATEGORIES)
     for entry in array(report["errors"], 256):
         words(entry, 3)
         require(entry[0] in ("base", "head"))

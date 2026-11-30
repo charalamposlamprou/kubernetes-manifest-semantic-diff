@@ -69,7 +69,7 @@ def unpack(raw, digest, ctx):
         type(data) is dict
         and set(data) == {"version", "context", "report"}
         and type(data["version"]) is int
-        and data["version"] == 1
+        and data["version"] == 2
     )
     require(json.dumps(data["context"], sort_keys=True) == json.dumps(ctx, sort_keys=True))
     validate(data["report"])
