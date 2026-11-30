@@ -92,12 +92,21 @@ def test_configmap_switch_is_one_row():
 
 
 def test_risky_rows_come_first_then_added_and_removed():
-    rows = summary_rows(CHANGES, RISKS)
-    assert rows[0] == ("<code>Secret</code> added", "<code>payment</code> · <code>prod</code>")
-    labels = [r[0] for r in rows]
+    deploy = ["payment-prod", "apps", "Deployment", "prod", "payment-api"]
+    scale = ["scale-down", "payment", "prod", *deploy, "spec.replicas", "3", "4"]
+    labels = [r[0] for r in summary_rows(CHANGES, [*RISKS, scale])]
+    assert labels[0].startswith("Replicas")
     assert labels.index("<code>PodDisruptionBudget</code> added") < labels.index(
-        next(label for label in labels if label.startswith("Replicas"))
+        next(label for label in labels if label.startswith("Readiness probe"))
     )
+
+
+def test_resources_named_in_the_alert_get_no_table_row():
+    labels = [r[0] for r in summary_rows(CHANGES, RISKS)]
+    assert "<code>Secret</code> added" not in labels
+    other = change("wallet", "dev", ["", "Secret", "dev", "wallet-token"], "Added")
+    rows = dict(summary_rows([*CHANGES, other], RISKS))
+    assert rows["<code>Secret</code> added"] == "<code>wallet</code> · <code>dev</code>"
 
 
 def test_layout_order_and_alert():

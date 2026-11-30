@@ -296,7 +296,8 @@ def summary_rows(changes, risks):
             touched = (ident, None) in risky
             status = change["status"]
             if status != "Modified":
-                if resource not in halves:
+                # The alert already names an added or removed resource it flags.
+                if resource not in halves and not touched:
                     label = f"{code(kind)} {status.lower()}"
                     add(("status", kind, status), label, place, (0, ""), ident in idents)
                 continue
