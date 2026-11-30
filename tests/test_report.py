@@ -215,6 +215,46 @@ def test_hostile_sizes_stay_under_the_limit_and_keep_alerts():
     assert "[!CAUTION]" in body and "[!WARNING]" in body and "+5 more" in body
 
 
+def test_long_values_merge_unclipped_and_keep_their_tails():
+    image = "spec.template.spec.containers[api].image"
+    repo = '"123456789012.dkr.ecr.us-east-1.amazonaws.com/platform/payments-service-api:v1.2.'
+    dev = change("payment", "dev", ["apps", "Deployment", "ns", "api"])
+    dev["fields"] = [[image, repo + '3"', repo + '4"']]
+    prod = change("payment", "prod", ["apps", "Deployment", "ns", "api"])
+    prod["fields"] = [[image, repo + '1"', repo + '2"']]
+    [(what, where)] = summary_rows([dev, prod], [])
+    assert what == "Container image"
+    dev_part, prod_part = where.split(", <code>prod</code>")
+    assert "v1.2.3" in dev_part and dev_part.endswith("v1.2.4")
+    assert "v1.2.1" in prod_part and prod_part.endswith("v1.2.2") and "&#8230;" in prod_part
+
+
+def test_environments_follow_natural_order():
+    changes = [
+        change("a", env, ["apps", "Deployment", "ns", "api"], fields=[["spec.replicas", "1", "2"]])
+        for env in ("production", "custom", "staging", "development")
+    ]
+    [(_, where)] = summary_rows(changes, [])
+    names = ("development", "staging", "production", "custom")
+    assert where == "<code>a</code> · " + ", ".join(f"<code>{e}</code>" for e in names)
+    body = markdown(
+        {
+            **REPORT,
+            "counts": {"Added": 0, "Modified": 4, "Removed": 0},
+            "changes": changes,
+            "risks": [],
+        }
+    )
+    headings = [body.index(f"· <code>{e}</code> · <code>a-{e}</code>") for e in names]
+    assert headings == sorted(headings)
+
+
+def test_counts_line_omits_unknown_places():
+    rep = {**REPORT, "truncated": True, "changes": [], "risks": []}
+    body = markdown(rep)
+    assert f"**{len(CHANGES)} resources changed**\n" in body and "0 apps" not in body
+
+
 def test_hidden_values_are_not_shown():
     hidden = [["data.key", "[redacted]", "[redacted]"]]
     secret = change("a", "dev", ["", "Secret", "ns", "s"], fields=hidden)

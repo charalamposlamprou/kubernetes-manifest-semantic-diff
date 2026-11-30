@@ -15,6 +15,11 @@ MAX_ALERTS = 20
 SEGMENT = re.compile(r"[^.\[]*(?:\[[^\]]*\])*")
 POD_SPEC = re.compile(r"spec\.(?:jobTemplate\.spec\.)?template\.spec\.(.+)")
 SHORT_PREFIX = re.compile(r"(?:spec\.(?:jobTemplate\.spec\.)?template\.)?(?:spec\.)?")
+ENV_TIERS = (
+    {"dev", "development", "test", "qa", "sandbox", "demo"},
+    {"staging", "stage", "uat", "preprod", "pre-prod"},
+    {"prod", "production"},
+)
 LABELS = {"spec.replicas": "Replicas", "spec.minReadySeconds": "Minimum ready time"}
 CONTAINER_LABELS = {
     "image": "Container image",
@@ -203,8 +208,23 @@ def plain(display, limit=80):
         value = json.loads(display)
     except ValueError:
         value = None
-    text = value if isinstance(value, str) else display
-    return text if len(text) <= limit else text[:limit] + "…"
+    return clip(value if isinstance(value, str) else display, limit)
+
+
+def clip(text, limit):
+    # Keep the head and the tail, where image tags and digests differ.
+    if len(text) <= limit:
+        return text
+    return text[: limit // 2] + "…" + text[len(text) - (limit - limit // 2 - 1) :]
+
+
+def env_ranks(envs):
+    # Natural environment order: dev-like, staging-like, prod-like, then unknown labels.
+    def tier(env):
+        return next((i for i, names in enumerate(ENV_TIERS) if env.lower() in names), 3)
+
+    ordered = sorted(dict.fromkeys(envs), key=tier)
+    return {env: i for i, env in enumerate(ordered)}
 
 
 def shown(display, limit=80):
@@ -249,29 +269,34 @@ def leaf_text(leaf, before, after):
     return f"{name}{shown(before)} → {shown(after)}"
 
 
+def render(leaves):
+    return ", ".join(leaf_text(*leaf) for leaf in leaves)
+
+
 def where_text(values, rank):
-    # Group places by app, keep report order, and let apps with identical lines share one.
+    # Group places by app, rank environments, and let apps with identical lines share one.
+    # Values are raw leaf tuples, so lines merge on unclipped values and clip only at display.
     by_app = {}
-    for (app, env), value in sorted(values.items(), key=lambda item: rank(*item[0])):
-        by_app.setdefault(app, []).append((env, value))
+    for (app, env), leaves in sorted(values.items(), key=lambda item: rank(*item[0])):
+        by_app.setdefault(app, []).append((env, leaves))
     lines = {}
     for app, envs in by_app.items():
         lines.setdefault(tuple(envs), []).append(app)
-    joiner = "; " if any(", " in value for value in values.values()) else ", "
+    joiner = "; " if any(", " in render(leaves) for leaves in values.values()) else ", "
     return "<br>".join(
         ", ".join(map(code, apps))
         + " · "
-        + joiner.join(code(env) + (" " + value if value else "") for env, value in envs)
+        + joiner.join(code(env) + (" " + render(leaves) if leaves else "") for env, leaves in envs)
         for envs, apps in lines.items()
     )
 
 
 def summary_rows(changes, risks):
     apps = list(dict.fromkeys([*(c["app"] for c in changes), *(e[1] for e in risks)]))
-    envs = list(dict.fromkeys([*(c["env"] for c in changes), *(e[2] for e in risks)]))
+    envs = env_ranks([*(c["env"] for c in changes), *(e[2] for e in risks)])
 
     def rank(app, env):
-        return apps.index(app), envs.index(env)
+        return apps.index(app), envs[env]
 
     risky = {(tuple(e[3:8]), None if e[8] in ("", "switch") else e[8]) for e in risks}
     rows = {}
@@ -311,8 +336,7 @@ def summary_rows(changes, risks):
                 label, leaf, container = describe(path)
                 if container and len(containers) > 1:
                     leaf = f"{container}.{leaf}" if leaf else container
-                text = leaf_text(leaf, before, after)
-                add(("field", kind, label), label, place, (1, path), hit, (text, bool(leaf)))
+                add(("field", kind, label), label, place, (1, path), hit, (leaf, before, after))
 
     kinds = Counter(key[2] for key in rows if key[0] == "field")
     result = []
@@ -320,15 +344,14 @@ def summary_rows(changes, risks):
         label = row["label"]
         if key[0] == "field" and kinds[label] > 1:
             label += f" ({code(key[1])})"
-        values = {p: ", ".join(text for text, _ in leaves) for p, leaves in row["places"].items()}
+        values = {place: tuple(leaves) for place, leaves in row["places"].items()}
         if len(set(values.values())) > 1:
             result.append((label, where_text(values, rank)))
             continue
-        value = next(iter(values.values()))
-        named = any(named for leaves in row["places"].values() for _, named in leaves)
-        if value:
-            label += (": " if named else " ") + value
-        result.append((label, where_text(dict.fromkeys(values, ""), rank)))
+        leaves = next(iter(values.values()))
+        if leaves:
+            label += (": " if any(leaf for leaf, _, _ in leaves) else " ") + render(leaves)
+        result.append((label, where_text(dict.fromkeys(values, ()), rank)))
     return result
 
 
@@ -336,7 +359,7 @@ def risk_line(entry, limit):
     category, app, env, target, _group, kind, _ns, name, field, before, after = entry
 
     def c(value):
-        return code(value if len(value) <= limit else value[:limit] + "…")
+        return code(clip(value, limit))
 
     def values():
         return f"{c(short_field(field))} {c(plain(before, limit))} → {c(plain(after, limit))}"
@@ -395,10 +418,10 @@ def markdown(report, head=None):
     places = {(c["app"], c["env"]) for c in report["changes"]} | {(e[1], e[2]) for e in risks}
     parts = [MARKER, "### Kubernetes manifest review"]
     if total or errors or risks:
-        line = (
-            f"**{plural(total, 'resource')} changed** · {plural(len({a for a, _ in places}), 'app')}"
-            f" · {plural(len(places), 'environment')}"
-        )
+        line = f"**{plural(total, 'resource')} changed**"
+        if places:
+            apps = len({app for app, _ in places})
+            line += f" · {plural(apps, 'app')} · {plural(len(places), 'environment')}"
         parts.append(line + (f" · head {code(head[:7])}" if head else ""))
     else:
         parts.append("No semantic changes found in rendered resources.")
@@ -438,7 +461,8 @@ def markdown(report, head=None):
     for change in report["changes"]:
         groups.setdefault(tuple(change[k] for k in ("app", "env", "target")), []).append(change)
     details = [f"<details><summary>Full diffs by environment ({len(groups)})</summary>"]
-    for (app, env, target), changes in groups.items():
+    ranks = env_ranks(env for _, env, _ in groups)
+    for (app, env, target), changes in sorted(groups.items(), key=lambda kv: ranks[kv[0][1]]):
         details.append(f"#### {code(app)} · {code(env)} · {code(target)}")
         details.extend(resource_detail(change) for change in changes)
     details.append("</details>")
