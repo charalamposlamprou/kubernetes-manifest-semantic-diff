@@ -1,6 +1,10 @@
 """Join inventories by target name and compare successful renders in memory."""
 
 import json
+import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 
 from .config import inventory
 from .input import Problem
@@ -10,6 +14,9 @@ from .semantic import encoded, fields, flatten, index, pod_container_path, revea
 
 STATUSES = ("Added", "Modified", "Removed")
 MAX_REPORT = 200_000
+# Renders run as subprocesses, so threads overlap them. Each isolated render is capped at one
+# CPU and 512 MiB, so this many at once fits a standard GitHub-hosted runner.
+WORKERS = min(4, os.cpu_count() or 1)
 
 
 def serialise(value):
@@ -33,6 +40,31 @@ def risk_rows(left, right, group, kind, shown):
         or any(path == m or path.startswith((m + ".", m + "[")) for m in masked)
     }
     return raw, hidden
+
+
+def render_docs(renderer, root, target):
+    docs = flatten(renderer.render(root, target))
+    if target.type == "helm":
+        repeat = flatten(renderer.render(root, target))
+        if sorted(map(encoded, docs)) != sorted(map(encoded, repeat)):
+            raise Problem(
+                "Helm output varied between renders. Remove random or time-dependent templates."
+            )
+    return docs
+
+
+def in_order(tasks, workers):
+    # Runs tasks concurrently, at most `workers` at a time, and yields their futures in task
+    # order. Only a window of results is held, which bounds memory for large inventories.
+    tasks = iter(tasks)
+    with ThreadPoolExecutor(workers) as pool:
+        pending = deque(pool.submit(task) for task in islice(tasks, workers))
+        while pending:
+            future = pending.popleft()
+            task = next(tasks, None)
+            if task is not None:
+                pending.append(pool.submit(task))
+            yield future
 
 
 def compare(base, head, renderer):
@@ -81,28 +113,34 @@ def compare(base, head, renderer):
     remaining_context = 1_000_000
     risks = []
     effective = productions[0] | productions[1]
-    for name in sorted(left.keys() | right.keys()):
+    names = sorted(left.keys() | right.keys())
+    sides = [("base", base, left), ("head", head, right)]
+    # Renders overlap; indexing, redaction and errors stay sequential in name and side order.
+    renders = in_order(
+        (
+            (lambda root=root, target=targets[name]: render_docs(renderer, root, target))
+            for name in names
+            for _, root, targets in sides
+            if name in targets
+        ),
+        WORKERS,
+    )
+    for name in names:
         if name not in left or name not in right:
             report["targets"].append([name, "Added" if name in right else "Removed"])
         indexes = []
-        for side, root, targets in [("base", base, left), ("head", head, right)]:
+        for side, _, targets in sides:
+            if name not in targets:
+                indexes.append({})
+                continue
+            target = targets[name]
             try:
-                if name not in targets:
-                    indexes.append({})
-                else:
-                    target = targets[name]
-                    docs = flatten(renderer.render(root, target))
-                    if target.type == "helm":
-                        repeat = flatten(renderer.render(root, target))
-                        if sorted(map(encoded, docs)) != sorted(map(encoded, repeat)):
-                            raise Problem(
-                                "Helm output varied between renders. Remove random or time-dependent templates."
-                            )
-                    indexes.append(
-                        index(docs, target.namespace, patterns, known, target.cluster_scoped)
-                    )
+                docs = next(renders).result()
+                indexes.append(
+                    index(docs, target.namespace, patterns, known, target.cluster_scoped)
+                )
             except Problem as exc:
-                errors.append([side, name, f"{targets[name].type}: {exc}"])
+                errors.append([side, name, f"{target.type}: {exc}"])
         if len(indexes) != 2:
             continue
         a, b = indexes

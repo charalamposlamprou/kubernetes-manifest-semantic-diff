@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kubernetes-manifest-semantic-diff"
-version = "1.0.0"
+version = "1.1.0"
 description = "Field-level pull request reviews for rendered Helm and Kustomize resources"
 requires-python = ">=3.12"
 dependencies = ["PyYAML==6.0.3"]
