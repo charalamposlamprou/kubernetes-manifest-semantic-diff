@@ -151,7 +151,7 @@ Without a config, discovery looks for `kustomization.yaml`, `kustomization.yml`,
 |---|---|---|
 | Compare | `contents: read` | Check out trusted engine code and exact PR snapshots separately. Verify both checkout SHAs, detach Git metadata, and run the engine from the trusted directory. |
 | Publish | `contents: read`, `actions: read`, `pull-requests: write` | Fetch the trusted publisher and one exact same-run artifact. Verify run, attempt, workflow path/ID, repository, artifact ID/name, SHA-256 digest, PR number, base/head SHAs and current open PR. |
-| Engine tests | `contents: read` | Test pull requests, main pushes and manual dispatch without secrets or write access. |
+| Engine tests | `contents: read` | Test pull requests and manual dispatch without secrets or write access. |
 
 There are no PR-controlled shell fragments, Helm plugins, post-renderers, dependency downloads, external Kustomize plugins, repository scripts or cluster credentials in the rendering path. The scratch image contains two checksum-pinned binaries. Docker drops capabilities, disables its log driver, caps CPU, memory, processes and runtime, and gives the non-root user a read-only root filesystem. Rendered stdout is bounded and processed in memory. Stderr is discarded because renderer errors can quote Secrets.
 

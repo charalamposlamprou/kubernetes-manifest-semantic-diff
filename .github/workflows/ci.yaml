@@ -1,7 +1,6 @@
 name: Engine tests
 on:
-  push:
-    branches: [main]
+  # Every change reaches main through a tested pull request, so merges don't rerun the suite.
   pull_request:
   workflow_dispatch:
 permissions:
