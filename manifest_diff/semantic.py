@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 
 from .input import Problem, documents, label
+from .risk import pod_container_path
 
 CLUSTER = {
     "": "Namespace Node PersistentVolume ComponentStatus",
@@ -176,17 +177,15 @@ def display(value):
     return encoded(value)
 
 
-def pod_container_path(group, kind):
-    if (group, kind) == ("", "Pod"):
-        return ("spec",)
-    if (group, kind) == ("batch", "CronJob"):
-        return ("spec", "jobTemplate", "spec", "template", "spec")
-    if (group == "apps" and kind in ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet")) or (
-        group,
-        kind,
-    ) in {("batch", "Job"), ("", "ReplicationController")}:
-        return ("spec", "template", "spec")
-    return None
+def reveal(value):
+    # A copy with every protected value unmasked, for risk rules only.
+    if isinstance(value, Mask):
+        return value.value
+    if isinstance(value, dict):
+        return {k: reveal(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [reveal(v) for v in value]
+    return value
 
 
 def unordered_named_paths(group, kind):

@@ -1,9 +1,8 @@
 import argparse
-import json
 import sys
 from pathlib import Path
 
-from .engine import compare
+from .engine import compare, serialise
 from .render import Renderer
 from .report import markdown
 
@@ -25,9 +24,8 @@ def main():
         if args.artifact:
             from .publish import context
 
-            args.artifact.write_text(
-                json.dumps({"version": 2, "context": context(), "report": report}, allow_nan=False)
-            )
+            envelope = {"version": 2, "context": context(), "report": report}
+            args.artifact.write_text(serialise(envelope), encoding="utf-8")
         else:
             print(markdown(report))
         return int(bool(report["errors"]))

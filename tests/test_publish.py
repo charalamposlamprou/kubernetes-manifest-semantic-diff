@@ -17,6 +17,7 @@ REPORT = {
     "targets": [],
     "truncated": False,
     "risks": [],
+    "risks_omitted": 0,
 }
 
 
@@ -205,3 +206,13 @@ def test_envelope_version_one_rejected():
 def test_malformed_risk_entry_rejected(entry):
     with pytest.raises(ValueError):
         validate({**REPORT, "risks": [entry]})
+
+
+@pytest.mark.parametrize("omitted", [None, -1, 10_000_001, True, 1.0, "0"])
+def test_risks_omitted_is_a_bounded_int(omitted):
+    report = {k: v for k, v in REPORT.items() if k != "risks_omitted"}
+    if omitted is not None:
+        report["risks_omitted"] = omitted
+    with pytest.raises(ValueError):
+        validate(report)
+    validate({**REPORT, "risks_omitted": 10_000_000})

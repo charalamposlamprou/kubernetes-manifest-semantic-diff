@@ -407,6 +407,7 @@ def test_23_oversized_reports():
         "targets": [],
         "truncated": True,
         "risks": [],
+        "risks_omitted": 0,
     }
     comment = markdown(big_report, "1234567890abcdef1234567890abcdef12345678")
     assert len(comment.encode("utf-8")) <= 60_000
@@ -493,6 +494,7 @@ def test_25_repeated_workflow_execution():
         "targets": [],
         "truncated": False,
         "risks": [],
+        "risks_omitted": 0,
     }
     expected_body = markdown(test_report, ctx["head"])
 
@@ -753,6 +755,7 @@ def _pack_test_artifact(ctx, rep=None):
             "targets": [],
             "truncated": False,
             "risks": [],
+            "risks_omitted": 0,
         }
     sink = io.BytesIO()
     with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as z:

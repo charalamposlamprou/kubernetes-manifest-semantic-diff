@@ -1,6 +1,7 @@
 from manifest_diff.report import alert, code, markdown, summary_rows
 
 PROBE = "spec.template.spec.containers[api].readinessProbe"
+RBAC = "rbac.authorization.k8s.io"
 REPLICAS = {"staging": ["2", "3"], "prod": ["3", "4"]}
 
 
@@ -52,7 +53,7 @@ RISKS = [
         "Secret",
         "prod",
         "payment-api-credentials",
-        "",
+        "added",
         "",
         "",
     ]
@@ -67,6 +68,7 @@ REPORT = {
     "errors": [],
     "truncated": False,
     "risks": RISKS,
+    "risks_omitted": 0,
 }
 
 
@@ -112,7 +114,7 @@ def test_header_counts():
     body = markdown(REPORT, "9ba30f8" + "0" * 33)
     total = len(CHANGES)
     assert (
-        f"**{total} resources changed** · 2 apps · 6 environments · head <code>9ba30f8</code>"
+        f"**{total} resources changed** · 2 apps · 3 environments · head <code>9ba30f8</code>"
         in body
     )
     assert "#### <code>wallet</code> · <code>dev</code> · <code>wallet-dev</code>" in body
@@ -136,8 +138,11 @@ def test_errors_render_a_caution_box():
 
 def test_alert_line_formats():
     entries = [
-        ["security", "a", "prod", "t", "", "", "", "", "", "", "1 RoleBinding, 2 Secret"],
+        ["security", "a", "prod", "t", "", "", "", "", "", "", "1 RoleBinding, 2 Secrets"],
         ["security", "a", "prod", "t", "", "Secret", "ns", "s2", "switch", "", ""],
+        ["security", "a", "prod", "t", "", "Secret", "ns", "s3", "added", "", ""],
+        ["security", "a", "dev", "t", RBAC, "ClusterRoleBinding", "", "crb", "removed", "", ""],
+        ["security", "a", "dev", "t", RBAC, "Role", "ns", "r", "modified", "", ""],
         [
             "security",
             "a",
@@ -171,8 +176,11 @@ def test_alert_line_formats():
     assert lines[:2] == ["> [!WARNING]", "> **Needs a careful look**"]
     a, prod, dev, staging = (f"<code>{x}</code>" for x in ("a", "prod", "dev", "staging"))
     assert lines[2:] == [
-        f"> - Security: removes {code('1 RoleBinding, 2 Secret')} · {a} · {prod}",
+        f"> - Security: removes {code('1 RoleBinding, 2 Secrets')} · {a} · {prod}",
         f"> - Security: Secret content changed (new generated name) <code>s2</code> · {a} · {prod}",
+        f"> - Security: new <code>Secret</code> <code>s3</code> · {a} · {prod}",
+        f"> - Security: removed <code>ClusterRoleBinding</code> <code>crb</code> · {a} · {dev}",
+        f"> - Security: changed <code>Role</code> <code>r</code> · {a} · {dev}",
         f"> - Security: <code>Deployment</code> <code>api</code> "
         f"<code>securityContext.privileged</code> <code>false</code> → <code>true</code> · {a} · {dev}",
         f"> - Scale down: <code>replicas</code> <code>4</code> → <code>2</code> · {a} · {prod}",
@@ -271,3 +279,57 @@ def test_untrusted_text_is_encoded():
     hostile["fields"] = [["spec.replicas", '"<img>@all|"', '"`x`\\n|"']]
     text = "".join("".join(row) for row in summary_rows([hostile], []))
     assert not any(s in text for s in ("<b>", "<img", "@", "|", "`", "\n"))
+
+
+def test_alert_encodes_bidi_controls():
+    bad = ["security", "a‮b", "dev", "t", "", "Secret", "ns", "x‮y", "added", "", ""]
+    field = ["security", "a", "dev", "t", "apps", "Deployment", "ns", "d"]
+    risky = [bad, [*field, "spec.template.spec.hostNetwork", "false", '"‮true"']]
+    text = alert(risky)
+    assert "‮" not in text and "&#8238;" not in text
+    assert "&#92;u202e" in text
+
+
+def test_more_line_counts_omitted_risks():
+    many = [
+        ["removed", "a", "dev", "t", "", "Service", "ns", f"s{i}", "", "", ""] for i in range(25)
+    ]
+    body = markdown({**REPORT, "risks": many, "risks_omitted": 10})
+    assert "> - +15 more" in body
+    only = markdown({**REPORT, "risks": [], "risks_omitted": 3})
+    assert "[!WARNING]" in only and "> - +3 more" in only
+
+
+def generated_switch(workload, kind, ref):
+    lower = kind.lower()
+    old = change("a", "prod", ["", kind, "ns", f"{lower}-aaa"], "Removed")
+    new = change("a", "prod", ["", kind, "ns", f"{lower}-bbb"], "Added")
+    fields = [[ref, f'"{lower}-aaa"', f'"{lower}-bbb"']]
+    return [old, new, change("a", "prod", workload, fields=fields)]
+
+
+def test_statefulset_configmap_switch_is_one_row():
+    sts = ["apps", "StatefulSet", "ns", "db"]
+    ref = "spec.template.spec.containers[db].envFrom[0].configMapRef.name"
+    rows = summary_rows(generated_switch(sts, "ConfigMap", ref), [])
+    assert [r[0] for r in rows] == ["ConfigMap content changed (new generated name)"]
+
+
+def test_cronjob_secret_switch_is_one_row():
+    cron = ["batch", "CronJob", "ns", "nightly"]
+    ref = "spec.jobTemplate.spec.template.spec.volumes[creds].secret.secretName"
+    changes = generated_switch(cron, "Secret", ref)
+    risks = [
+        ["security", "a", "prod", "a-prod", "", "Secret", "ns", "secret-bbb", "switch", "", ""]
+    ]
+    rows = summary_rows(changes, risks)
+    assert [r[0] for r in rows] == ["Secret content changed (new generated name)"]
+    body = markdown(
+        {
+            **REPORT,
+            "counts": {"Added": 1, "Modified": 1, "Removed": 1},
+            "changes": changes,
+            "risks": risks,
+        }
+    )
+    assert "Removed:" not in body

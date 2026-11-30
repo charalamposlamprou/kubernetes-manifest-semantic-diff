@@ -68,6 +68,7 @@ def test_patch_fence_and_schema():
         "errors": [],
         "truncated": False,
         "risks": [],
+        "risks_omitted": 0,
     }
     body = markdown(report)
     assert "\n````diff\n" in body and "\n````\n" in body

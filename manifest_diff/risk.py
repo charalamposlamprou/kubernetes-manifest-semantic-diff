@@ -25,12 +25,19 @@ CONTAINER_FIELD = re.compile(
     r"spec\.(?:jobTemplate\.spec\.)?(?:template\.spec\.)?"
     r"(?:containers|initContainers)\[[^\]]+\]\.(.+)"
 )
-DEPLOYMENT_CONFIG_REF = re.compile(
-    r"spec\.template\.spec\.(?:(?:containers|initContainers)\[[^\]]+\]\."
-    r"(?:envFrom\[\d+\]\.(?:configMapRef|secretRef)"
-    r"|env\[[^\]]+\]\.valueFrom\.(?:configMapKeyRef|secretKeyRef))\.name"
-    r"|volumes\[[^\]]+\]\.(?:configMap\.name|secret\.secretName))"
+# A ConfigMap or Secret reference below a workload's pod spec. The group names the kind.
+CONFIG_REF = re.compile(
+    r"(?:containers|initContainers)\[[^\]]+\]\."
+    r"(?:envFrom\[\d+\]\.(configMap|secret)Ref"
+    r"|env\[[^\]]+\]\.valueFrom\.(configMap|secret)KeyRef)\.name"
+    r"|volumes\[[^\]]+\]\.(?:(configMap)\.name|(secret)\.secretName)"
 )
+PRIVILEGED = re.compile(
+    r"(?:containers|initContainers)\[[^\]]+\]\.securityContext\."
+    r"(?:privileged|allowPrivilegeEscalation)"
+)
+HOST_PATH = re.compile(r"(volumes\[[^\]]+\]\.hostPath)(?:\.(.+))?")
+STATUS_FIELDS = {"Added": "added", "Removed": "removed", "Modified": "modified"}
 QUANTITY = re.compile(
     r"([+-]?\d{1,30}(?:\.\d{1,30})?(?:[eE][+-]?\d{1,3})?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?"
 )
@@ -47,6 +54,34 @@ SUFFIXES = {
     **{s: Fraction(1024**i) for i, s in enumerate(("Ki", "Mi", "Gi", "Ti", "Pi", "Ei"), 1)},
 }
 HOST_FIELDS = ("hostNetwork", "hostPID", "hostIPC", "serviceAccountName")
+
+
+def pod_container_path(group, kind):
+    if (group, kind) == ("", "Pod"):
+        return ("spec",)
+    if (group, kind) == ("batch", "CronJob"):
+        return ("spec", "jobTemplate", "spec", "template", "spec")
+    if (group == "apps" and kind in ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet")) or (
+        group,
+        kind,
+    ) in {("batch", "Job"), ("", "ReplicationController")}:
+        return ("spec", "template", "spec")
+    return None
+
+
+def pod_field(group, kind, path):
+    # The part of a field path below the kind's pod spec, or None.
+    pod = pod_container_path(group, kind)
+    prefix = ".".join(pod) + "." if pod else None
+    return path[len(prefix) :] if prefix and path.startswith(prefix) else None
+
+
+def plural(n, word):
+    if n == 1:
+        return f"{n} {word}"
+    if word.endswith("y") and word[-2:-1] not in tuple("aeiou"):
+        return f"{n} {word[:-1]}ies"
+    return f"{n} {word}s"
 
 
 def parse_quantity(text):
@@ -89,6 +124,7 @@ def scale_down(path, before, after):
 
 def switches(changes):
     # Names in field rows are JSON strings. Pair only visible, same-namespace objects of one kind.
+    # Returns {old half: new half} and {(workload, reference path): new half}.
     objects = {}
     for key, status, _ in changes:
         group, kind, ns, name = key
@@ -100,44 +136,95 @@ def switches(changes):
             objects[status, kind, ns, json.dumps(name, ensure_ascii=False)] = tuple(key)
 
     paired = {}
+    refs = {}
     for key, status, rows in changes:
-        if (key[0], key[1], status) != ("apps", "Deployment", "Modified"):
+        if status != "Modified":
             continue
         for path, before, after in rows:
-            if before == after or not DEPLOYMENT_CONFIG_REF.fullmatch(path):
+            rest = pod_field(key[0], key[1], path)
+            match = before != after and rest is not None and CONFIG_REF.fullmatch(rest)
+            if not match:
                 continue
-            for kind in ("ConfigMap", "Secret"):
-                old = objects.get(("Removed", kind, key[2], before))
-                new = objects.get(("Added", kind, key[2], after))
-                if old and new:
-                    paired[old] = new
-    return paired
+            kind = "ConfigMap" if "configMap" in match.groups() else "Secret"
+            old = objects.get(("Removed", kind, key[2], before))
+            new = objects.get(("Added", kind, key[2], after))
+            if old and new:
+                paired[old] = new
+                refs[tuple(key), path] = new
+    return paired, refs
 
 
-def assess(app, env, target, production, changes, target_removed):
-    def entry(category, key=("", "", "", ""), field="", before="", after=""):
+def added_settings(group, kind, rows):
+    # Risky pod settings of a new workload, from its field rows: (path, value, row paths).
+    found = {}
+    for path, _, after in rows:
+        rest = pod_field(group, kind, path)
+        if rest is None:
+            continue
+        host = HOST_PATH.fullmatch(rest)
+        if host and after != "null":
+            field = path[: len(path) - len(rest)] + host[1]
+            leaves, paths = found.setdefault(field, ({}, []))
+            leaves[host[2]] = after
+            paths.append(path)
+        elif after == "true" and (
+            PRIVILEGED.fullmatch(rest) or rest in ("hostNetwork", "hostPID", "hostIPC")
+        ):
+            found[path] = ({None: after}, [path])
+    for field, (leaves, paths) in found.items():
+        if None in leaves:
+            value = leaves[None]
+        else:
+            value = json.dumps(
+                {k: loads(v) for k, v in leaves.items()},
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+        yield field, value, paths
+
+
+def loads(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def assess(app, env, target, production, changes, target_removed, hidden=None):
+    # Rows carry unmasked values. hidden maps a resource key to the row paths whose values
+    # are protected: the rules still read them, but the entry shows them as redacted.
+    hidden = hidden or {}
+
+    def entry(category, key=("", "", "", ""), field="", before="", after="", paths=None):
+        if hidden.get(key, set()).intersection((field,) if paths is None else paths):
+            before = after = "[redacted]"
         return [category, app, env, target, *key, field, before, after]
 
     if target_removed:
         risks = [entry("removed")]
-        counts = Counter(key[1] for key, _, _ in changes if key[:2] in SECURITY_KINDS)
+        counts = Counter(key[1] for key, _, _ in changes if tuple(key[:2]) in SECURITY_KINDS)
         if counts:
-            summary = ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
+            summary = ", ".join(plural(n, kind) for kind, n in sorted(counts.items()))
             risks.append(entry("security", after=summary))
         return risks
 
-    paired = switches(changes)
+    paired, _ = switches(changes)
     new_halves = set(paired.values())
     risks = []
     for key, status, rows in changes:
         key = tuple(key)
         if key[:2] in SECURITY_KINDS:
             if key not in paired:
-                risks.append(entry("security", key, "switch" if key in new_halves else ""))
+                field = "switch" if key in new_halves else STATUS_FIELDS[status]
+                risks.append(entry("security", key, field, paths=()))
         elif status == "Removed":
             if key not in paired:
                 risks.append(entry("removed", key))
-        elif status == "Modified":
+        elif status == "Added":
+            for field, value, paths in added_settings(key[0], key[1], rows):
+                risks.append(entry("security", key, field, "∅", value, paths))
+        else:
             for path, before, after in rows:
                 if security_field(path):
                     risks.append(entry("security", key, path, before, after))

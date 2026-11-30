@@ -138,6 +138,7 @@ def test_large_summary_retains_counts():
         "targets": [],
         "truncated": True,
         "risks": [],
+        "risks_omitted": 0,
     }
     comment = markdown(result, "a" * 40)
     assert "**5 resources changed**" in comment and len(comment.encode()) < 60_000

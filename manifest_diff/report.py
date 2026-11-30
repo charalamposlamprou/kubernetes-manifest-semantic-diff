@@ -6,7 +6,7 @@ from collections import Counter
 from difflib import unified_diff
 from urllib.parse import quote
 
-from .risk import CATEGORIES, CONTAINER_FIELD, DEPLOYMENT_CONFIG_REF, MAX_RISKS
+from .risk import CATEGORIES, CONTAINER_FIELD, MAX_RISKS, plural, switches
 
 MARKER = "<!-- kubernetes-manifest-semantic-diff:v1 -->"
 STATUSES = ("Added", "Modified", "Removed")
@@ -20,6 +20,9 @@ ENV_TIERS = (
     {"staging", "stage", "uat", "preprod", "pre-prod"},
     {"prod", "production"},
 )
+# Field slots of resource-level risk entries, as opposed to field paths.
+RESOURCE_FIELDS = ("", "switch", "added", "removed", "modified")
+SECURITY_VERBS = {"added": "new", "removed": "removed", "modified": "changed"}
 LABELS = {"spec.replicas": "Replicas", "spec.minReadySeconds": "Minimum ready time"}
 CONTAINER_LABELS = {
     "image": "Container image",
@@ -49,8 +52,11 @@ def words(value, n):
 def validate(report):
     require(
         type(report) is dict
-        and set(report) == {"counts", "targets", "changes", "errors", "truncated", "risks"}
+        and set(report)
+        == {"counts", "targets", "changes", "errors", "truncated", "risks", "risks_omitted"}
     )
+    omitted = report["risks_omitted"]
+    require(type(omitted) is int and 0 <= omitted <= 10_000_000)
     counts = report["counts"]
     require(
         type(counts) is dict
@@ -168,40 +174,6 @@ def sensitive(change):
     )
 
 
-def configmap_switches(changes):
-    # Names in field rows are JSON strings. Compare only against visible, same-target objects.
-    maps = {}
-    for change in changes:
-        group, kind, ns, name = change["resource"]
-        if (group, kind) == ("", "ConfigMap") and ns and "[redacted]" not in (ns, name):
-            maps[change["status"], ns, json.dumps(name, ensure_ascii=False)] = tuple(
-                change["resource"]
-            )
-
-    paired = set()
-    switched = set()
-    for change in changes:
-        group, kind, ns, _ = resource = tuple(change["resource"])
-        if (group, kind, change["status"]) != ("apps", "Deployment", "Modified"):
-            continue
-        for field, before, after in change["fields"]:
-            # The shared pattern also matches Secret references, which are not ConfigMap switches.
-            if before == after or "configMap" not in field:
-                continue
-            if not DEPLOYMENT_CONFIG_REF.fullmatch(field):
-                continue
-            old = maps.get(("Removed", ns, before))
-            new = maps.get(("Added", ns, after))
-            if old and new:
-                paired.update((old, new))
-                switched.add((resource, field))
-    return paired, switched
-
-
-def plural(n, word):
-    return f"{n} {word}{'s' if n != 1 else ''}"
-
-
 def plain(display, limit=80):
     # A JSON display string as readable text: string quotes dropped, long values clipped.
     try:
@@ -298,7 +270,8 @@ def summary_rows(changes, risks):
     def rank(app, env):
         return apps.index(app), envs[env]
 
-    risky = {(tuple(e[3:8]), None if e[8] in ("", "switch") else e[8]) for e in risks}
+    risky = {(tuple(e[3:8]), None if e[8] in RESOURCE_FIELDS else e[8]) for e in risks}
+    idents = {ident for ident, _ in risky}
     rows = {}
 
     def add(key, label, place, order, touched, leaf=None):
@@ -313,7 +286,8 @@ def summary_rows(changes, risks):
     for change in changes:
         by_target.setdefault(change["target"], []).append(change)
     for target, items in by_target.items():
-        paired, switched = configmap_switches(items)
+        paired, refs = switches([(c["resource"], c["status"], c["fields"]) for c in items])
+        halves = {*paired, *paired.values()}
         for change in items:
             resource = tuple(change["resource"])
             kind = resource[1]
@@ -322,16 +296,17 @@ def summary_rows(changes, risks):
             touched = (ident, None) in risky
             status = change["status"]
             if status != "Modified":
-                if resource not in paired:
+                if resource not in halves:
                     label = f"{code(kind)} {status.lower()}"
-                    add(("status", kind, status), label, place, (0, ""), touched)
+                    add(("status", kind, status), label, place, (0, ""), ident in idents)
                 continue
             containers = {describe(row[0])[2] for row in change["fields"]} - {None}
             for path, before, after in change["fields"]:
                 hit = touched or (ident, path) in risky
-                if (resource, path) in switched:
-                    label = "ConfigMap content changed (new generated name)"
-                    add(("switch",), label, place, (0, ""), hit)
+                new = refs.get((resource, path))
+                if new:
+                    label = f"{new[1]} content changed (new generated name)"
+                    add(("switch", new[1]), label, place, (0, ""), hit or (target, *new) in idents)
                     continue
                 label, leaf, container = describe(path)
                 if container and len(containers) > 1:
@@ -359,16 +334,20 @@ def risk_line(entry, limit):
     category, app, env, target, _group, kind, _ns, name, field, before, after = entry
 
     def c(value):
-        return code(clip(value, limit))
+        # The same encoding as table values, so control and bidi characters stay inert.
+        return "<code>" + escape(literal(clip(value, limit))) + "</code>"
 
     def values():
-        return f"{c(short_field(field))} {c(plain(before, limit))} → {c(plain(after, limit))}"
+        old = "" if before == "∅" else c(plain(before, limit)) + " "
+        return f"{c(short_field(field))} {old}→ {c(plain(after, limit))}"
 
     if category == "security":
         if not kind:
             text = f"Security: removes {c(after)}"
         elif field == "switch":
             text = f"Security: Secret content changed (new generated name) {c(name)}"
+        elif field in SECURITY_VERBS:
+            text = f"Security: {SECURITY_VERBS[field]} {c(kind)} {c(name)}"
         else:
             text = f"Security: {c(kind)} {c(name)}" + (" " + values() if field else "")
     elif category == "scale-down":
@@ -378,11 +357,12 @@ def risk_line(entry, limit):
     return f"> - {text} · {c(app)} · {c(env)}"
 
 
-def alert(risks, limit=80):
+def alert(risks, limit=80, omitted=0):
     lines = ["> [!WARNING]", "> **Needs a careful look**"]
     lines.extend(risk_line(entry, limit) for entry in risks[:MAX_ALERTS])
-    if len(risks) > MAX_ALERTS:
-        lines.append(f"> - +{len(risks) - MAX_ALERTS} more")
+    more = max(0, len(risks) - MAX_ALERTS) + omitted
+    if more:
+        lines.append(f"> - +{more} more")
     return "\n".join(lines)
 
 
@@ -415,13 +395,15 @@ def markdown(report, head=None):
     validate(report)
     total = sum(report["counts"].values())
     errors, risks, targets = report["errors"], report["risks"], report["targets"]
+    omitted = report["risks_omitted"]
     places = {(c["app"], c["env"]) for c in report["changes"]} | {(e[1], e[2]) for e in risks}
     parts = [MARKER, "### Kubernetes manifest review"]
-    if total or errors or risks:
+    if total or errors or risks or omitted:
         line = f"**{plural(total, 'resource')} changed**"
         if places:
             apps = len({app for app, _ in places})
-            line += f" · {plural(apps, 'app')} · {plural(len(places), 'environment')}"
+            envs = len({env for _, env in places})
+            line += f" · {plural(apps, 'app')} · {plural(envs, 'environment')}"
         parts.append(line + (f" · head {code(head[:7])}" if head else ""))
     else:
         parts.append("No semantic changes found in rendered resources.")
@@ -438,9 +420,9 @@ def markdown(report, head=None):
         f"- {status} {code(name)}" for name, status in targets
     )
     notices = ("\n".join(caution) if errors else "") + "\n\n" + (inventory if targets else "")
-    warning = alert(risks) if risks else ""
+    warning = alert(risks, omitted=omitted) if risks or omitted else ""
     if len(warning.encode()) > 20_000:
-        warning = alert(risks, 12)
+        warning = alert(risks, 12, omitted)
     if len(notices.encode()) <= 30_000:
         parts += ["\n".join(caution) if errors else "", warning, inventory if targets else ""]
     else:
