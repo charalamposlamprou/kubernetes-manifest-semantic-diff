@@ -7,6 +7,8 @@ from difflib import unified_diff
 from itertools import groupby
 from urllib.parse import quote
 
+from .risk import CONTAINER_FIELD, DEPLOYMENT_CONFIG_REF
+
 MARKER = "<!-- kubernetes-manifest-semantic-diff:v1 -->"
 STATUSES = ("Added", "Modified", "Removed")
 HUNK_HEADER = re.compile(r"@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@")
@@ -142,12 +144,6 @@ def sensitive(change):
     )
 
 
-CONTAINER_FIELD = re.compile(
-    r"spec\.(?:jobTemplate\.spec\.)?(?:template\.spec\.)?"
-    r"(?:containers|initContainers)\[[^\]]+\]\.(.+)"
-)
-
-
 def field_highlight(path, before, after):
     if path == "spec.replicas":
         return f"Replicas {code(before)} → {code(after)}"
@@ -165,13 +161,6 @@ def field_highlight(path, before, after):
         if field == "image":
             return "Container image"
     return code(path)
-
-
-DEPLOYMENT_CONFIG_REF = re.compile(
-    r"spec\.template\.spec\.(?:(?:containers|initContainers)\[[^\]]+\]\."
-    r"(?:envFrom\[\d+\]\.configMapRef|env\[[^\]]+\]\.valueFrom\.configMapKeyRef)"
-    r"|volumes\[[^\]]+\]\.configMap)\.name"
-)
 
 
 def configmap_switches(changes):
