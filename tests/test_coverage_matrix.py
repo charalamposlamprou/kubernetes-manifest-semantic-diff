@@ -69,7 +69,7 @@ def test_01_helm_only_repository(tmp_path):
         "  template:\n    metadata:\n      labels:\n        app: {{ .Release.Name }}\n"
         "    spec:\n      containers:\n      - name: app\n        image: {{ .Values.image }}\n"
     )
-    targets, _ = inventory(root)
+    targets, _, _ = inventory(root)
     assert len(targets) == 1 and "charts-my-app" in targets
     target = targets["charts-my-app"]
     assert target.type == "helm"
@@ -94,7 +94,7 @@ def test_02_kustomize_only_repository(tmp_path):
         "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- ../../base\n"
         "namespace: production\n"
     )
-    targets, _ = inventory(root)
+    targets, _, _ = inventory(root)
     assert len(targets) == 1 and "k8s-overlays-prod" in targets
     target = targets["k8s-overlays-prod"]
     assert target.type == "kustomize"
@@ -105,7 +105,7 @@ def test_02_kustomize_only_repository(tmp_path):
 # 3. Mixed repositories
 def test_03_mixed_repository(pair, run):
     # Both Helm and Kustomize targets configured in .manifest-diff.yaml
-    targets, _ = inventory(pair[0])
+    targets, _, _ = inventory(pair[0])
     types = {t.type for t in targets.values()}
     assert types == {"helm", "kustomize"}
     result = run(pair)

@@ -14,13 +14,16 @@ def compare(base, head, renderer):
     errors = []
     inventories = []
     policies = set()
+    productions = []
     for side, root in [("base", base), ("head", head)]:
         try:
-            targets, policy = inventory(root)
+            targets, policy, production = inventory(root)
             policies.update(policy)
+            productions.append(production)
         except Problem as exc:
             errors.append([side, "inventory", str(exc)])
             targets = {}
+            productions.append(frozenset())
         except OSError:
             errors.append(
                 [
@@ -30,6 +33,7 @@ def compare(base, head, renderer):
                 ]
             )
             targets = {}
+            productions.append(frozenset())
         inventories.append(targets)
     report = {
         "counts": dict.fromkeys(STATUSES, 0),

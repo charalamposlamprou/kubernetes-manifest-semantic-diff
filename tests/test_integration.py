@@ -27,7 +27,7 @@ def test_real_discovery(tmp_path, run, tool, pair):
         (root / ".manifest-diff.yaml").unlink()
         if tool != "mixed":
             shutil.rmtree(root / "examples" / ("backend" if tool == "helm" else "payments"))
-    targets, _ = inventory(pair[0])
+    targets, _, _ = inventory(pair[0])
     assert len(targets) == {"helm": 1, "kustomize": 3, "mixed": 4}[tool]
     result = run(pair)
     assert not result["errors"] and "No semantic changes" in markdown(result)
@@ -201,3 +201,35 @@ def test_symlink_and_unknown_options(pair):
     (root / "link").symlink_to(root.parent)
     with pytest.raises(Problem, match="Symbolic"):
         inventory(root)
+
+
+def test_production_environments_key(tmp_path):
+    root = tmp_path
+    (root / "app").mkdir()
+    (root / "app/kustomization.yaml").write_text("resources: []\n")
+    (root / ".manifest-diff.yaml").write_text(
+        "version: 1\nproductionEnvironments: [Live]\ntargets:\n"
+        "  - {name: a, type: kustomize, path: app, environment: Live}\n"
+    )
+    targets, _, prod = inventory(root)
+    assert prod == frozenset({"live"}) and not targets["a"].discovered
+
+
+def test_discovered_targets_use_defaults(pair):
+    for root in pair:
+        (root / ".manifest-diff.yaml").unlink()
+    targets, _, prod = inventory(pair[0])
+    assert prod == frozenset({"prod", "production"})
+    assert all(t.discovered for t in targets.values())
+
+
+def test_production_environments_validation(tmp_path):
+    (tmp_path / ".manifest-diff.yaml").write_text(
+        "version: 1\nproductionEnvironments: [bad name!]\ntargets: []\n"
+    )
+    with pytest.raises(Problem):
+        inventory(tmp_path)
+    (tmp_path / ".manifest-diff.yaml").write_text(
+        "version: 1\nproductionEnvironments: []\ntargets: []\n"
+    )
+    assert inventory(tmp_path)[2] == frozenset()
