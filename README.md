@@ -173,7 +173,7 @@ Applying `examples/review.patch` produces the review below. Scan the table to fi
 
 <details><summary>Full diffs by environment (2)</summary>
 
-#### <code>backend</code> · <code>production</code> · <code>backend-production</code>
+#### <code>backend</code> · <code>production</code>
 
 <details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>backend</code></summary>
 
@@ -202,7 +202,7 @@ Applying `examples/review.patch` produces the review below. Scan the table to fi
 
 </details>
 
-#### <code>payments</code> · <code>production</code> · <code>payments-production</code>
+#### <code>payments</code> · <code>production</code>
 
 <details><summary>Modified · <code>Deployment.apps</code> / <code>production</code> / <code>payments</code></summary>
 

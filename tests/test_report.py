@@ -126,7 +126,16 @@ def test_header_counts():
         f"**{total} resources changed** · 2 apps · 3 environments · head <code>9ba30f8</code>"
         in body
     )
-    assert "#### <code>wallet</code> · <code>dev</code> · <code>wallet-dev</code>" in body
+    assert "#### <code>wallet</code> · <code>dev</code>\n" in body
+
+
+def test_diff_heading_names_the_target_only_when_it_differs():
+    renamed = [
+        {**c, "target": "payment-demo"} if c["target"] == "payment-dev" else c for c in CHANGES
+    ]
+    body = markdown({**REPORT, "changes": renamed}, "9ba30f8" + "0" * 33)
+    assert "#### <code>payment</code> · <code>dev</code> (target <code>payment-demo</code>)" in body
+    assert "#### <code>wallet</code> · <code>dev</code>\n" in body
 
 
 def test_empty_report():
@@ -262,7 +271,7 @@ def test_environments_follow_natural_order():
             "risks": [],
         }
     )
-    headings = [body.index(f"· <code>{e}</code> · <code>a-{e}</code>") for e in names]
+    headings = [body.index(f"#### <code>a</code> · <code>{e}</code>\n") for e in names]
     assert headings == sorted(headings)
 
 

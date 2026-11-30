@@ -446,7 +446,10 @@ def markdown(report, head=None):
     details = [f"<details><summary>Full diffs by environment ({len(groups)})</summary>"]
     ranks = env_ranks(env for _, env, _ in groups)
     for (app, env, target), changes in sorted(groups.items(), key=lambda kv: ranks[kv[0][1]]):
-        details.append(f"#### {code(app)} · {code(env)} · {code(target)}")
+        heading = f"#### {code(app)} · {code(env)}"
+        if target != f"{app}-{env}":
+            heading += f" (target {code(target)})"
+        details.append(heading)
         details.extend(resource_detail(change) for change in changes)
     details.append("</details>")
     overview = top + "\n\n" + table
