@@ -1,4 +1,7 @@
-from manifest_diff.report import alert, code, markdown, summary_rows
+from manifest_diff.alerts import alert
+from manifest_diff.markup import code
+from manifest_diff.report import markdown
+from manifest_diff.summary import summary_rows
 
 PROBE = "spec.template.spec.containers[api].readinessProbe"
 RBAC = "rbac.authorization.k8s.io"
