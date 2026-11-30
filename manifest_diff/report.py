@@ -266,6 +266,13 @@ def quantities(leaves):
     return ", ".join(parts)
 
 
+def with_unit(path, display):
+    # Kubernetes "...Seconds" fields hold plain integers; show them as "5s".
+    if path.endswith("Seconds") and re.fullmatch(r"-?[0-9]+", display):
+        return json.dumps(display + "s")
+    return display
+
+
 def render(leaves):
     return quantities(leaves) or ", ".join(leaf_text(*leaf) for leaf in leaves)
 
@@ -337,6 +344,7 @@ def summary_rows(changes, risks):
                 label, leaf, container = describe(path)
                 if container and len(containers) > 1:
                     leaf = f"{container}.{leaf}" if leaf else container
+                before, after = (with_unit(path, value) for value in (before, after))
                 add(("field", kind, label), label, place, (1, path), hit, (leaf, before, after))
 
     kinds = Counter(key[2] for key in rows if key[0] == "field")
