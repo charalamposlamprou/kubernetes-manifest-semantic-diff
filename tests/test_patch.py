@@ -86,27 +86,50 @@ def test_patch_fence_and_schema():
     ],
 )
 def test_configmap_switch_needs_both_maps_and_a_matching_deployment_reference(field):
-    from manifest_diff.report import review_highlights
+    from manifest_diff.report import summary_rows
 
-    old = {"status": "Removed", "resource": ["", "ConfigMap", "prod", "old"], "fields": []}
-    new = {"status": "Added", "resource": ["", "ConfigMap", "prod", "new"], "fields": []}
+    place = {"target": "api-prod", "app": "api", "env": "prod"}
+    old = {**place, "status": "Removed", "resource": ["", "ConfigMap", "prod", "old"], "fields": []}
+    new = {**place, "status": "Added", "resource": ["", "ConfigMap", "prod", "new"], "fields": []}
     dep = {
+        **place,
         "status": "Modified",
         "resource": ["apps", "Deployment", "prod", "api"],
         "fields": [[field, '"old"', '"new"']],
     }
-    expected = "Deployment <code>api</code> switches to a new ConfigMap"
-    assert review_highlights([new, dep, old]) == expected
+    switch = "ConfigMap content changed (new generated name)"
+    where = "<code>api</code> · <code>prod</code>"
+    assert summary_rows([new, dep, old], []) == [(switch, where)]
     extra = {**new, "resource": ["", "ConfigMap", "prod", "unrelated"]}
-    assert "<code>ConfigMap</code> added" in review_highlights([old, new, dep, extra])
+    rows = summary_rows([old, new, dep, extra], [])
+    assert sorted(rows) == [("<code>ConfigMap</code> added", where), (switch, where)]
     for mismatched in [
         [new, dep],
         [old, dep],
         [old, new, {**dep, "resource": ["apps", "Deployment", "dev", "api"]}],
+        [old, new, {**dep, "target": "api-other"}],
         [old, new, {**dep, "fields": [[field, "[redacted]", '"new"']]}],
         [old, new, {**dep, "fields": [["metadata.annotations." + field, '"old"', '"new"']]}],
     ]:
-        assert "switches to a new ConfigMap" not in review_highlights(mismatched)
+        assert all(switch not in row[0] for row in summary_rows(mismatched, []))
+
+
+def test_secret_reference_is_not_a_configmap_switch():
+    from manifest_diff.report import summary_rows
+
+    place = {"target": "api-prod", "app": "api", "env": "prod"}
+    maps = [
+        {**place, "status": s, "resource": ["", "ConfigMap", "prod", n], "fields": []}
+        for s, n in (("Removed", "old"), ("Added", "new"))
+    ]
+    field = "spec.template.spec.containers[api].envFrom[0].secretRef.name"
+    dep = {
+        **place,
+        "status": "Modified",
+        "resource": ["apps", "Deployment", "prod", "api"],
+        "fields": [[field, '"old"', '"new"']],
+    }
+    assert all("new generated name" not in row[0] for row in summary_rows([*maps, dep], []))
 
 
 def test_same_memory_value_stays_with_its_yaml_parent():

@@ -1,0 +1,233 @@
+from manifest_diff.report import alert, code, markdown, summary_rows
+
+PROBE = "spec.template.spec.containers[api].readinessProbe"
+REPLICAS = {"staging": ["2", "3"], "prod": ["3", "4"]}
+
+
+def change(app, env, resource, status="Modified", fields=()):
+    return {
+        "target": f"{app}-{env}",
+        "app": app,
+        "env": env,
+        "resource": resource,
+        "status": status,
+        "fields": [list(row) for row in fields],
+    }
+
+
+def build():
+    # The test-argocd PR #3 shape, listed in dev, staging, prod order.
+    changes = []
+    for env in ("dev", "staging", "prod"):
+        for app in ("payment", "wallet"):
+            fields = [[f"{PROBE}.periodSeconds", "∅", "5"], [f"{PROBE}.timeoutSeconds", "∅", "2"]]
+            if env in REPLICAS:
+                fields.insert(0, ["spec.replicas", *REPLICAS[env]])
+            if app == "wallet" and env == "dev":
+                ref = "spec.template.spec.containers[api].envFrom[0].configMapRef.name"
+                fields.append([ref, '"wallet-config-a"', '"wallet-config-b"'])
+            dep = change(app, env, ["apps", "Deployment", env, f"{app}-api"], fields=fields)
+            dep["hunks"] = ["@@ -1,1 +1,2 @@", " spec:", "+  readinessProbe: {}"]
+            changes.append(dep)
+            if app == "wallet" and env == "dev":
+                for status, name in (("Removed", "wallet-config-a"), ("Added", "wallet-config-b")):
+                    changes.append(change(app, env, ["", "ConfigMap", env, name], status))
+            if env == "prod":
+                pdb = ["policy", "PodDisruptionBudget", env, f"{app}-api"]
+                changes.append(change(app, env, pdb, "Added"))
+            if app == "payment" and env == "prod":
+                secret = ["", "Secret", env, "payment-api-credentials"]
+                changes.append(change(app, env, secret, "Added"))
+    return changes
+
+
+CHANGES = build()
+RISKS = [
+    [
+        "security",
+        "payment",
+        "prod",
+        "payment-prod",
+        "",
+        "Secret",
+        "prod",
+        "payment-api-credentials",
+        "",
+        "",
+        "",
+    ]
+]
+REPORT = {
+    "counts": {
+        status: sum(c["status"] == status for c in CHANGES)
+        for status in ("Added", "Modified", "Removed")
+    },
+    "targets": [],
+    "changes": CHANGES,
+    "errors": [],
+    "truncated": False,
+    "risks": RISKS,
+}
+
+
+def test_identical_changes_collapse_into_one_row():
+    rows = summary_rows(CHANGES, RISKS)
+    probe = [r for r in rows if "Readiness probe" in r[0]]
+    assert len(probe) == 1
+    assert (
+        probe[0][1]
+        == "<code>payment</code>, <code>wallet</code> · <code>dev</code>, <code>staging</code>, <code>prod</code>"
+    )
+
+
+def test_differing_values_list_each_place():
+    replicas = next(r for r in summary_rows(CHANGES, RISKS) if r[0].startswith("Replicas"))
+    assert "<code>staging</code> 2 → 3" in replicas[1] and "<code>prod</code> 3 → 4" in replicas[1]
+
+
+def test_configmap_switch_is_one_row():
+    assert sum("ConfigMap" in r[0] for r in summary_rows(CHANGES, RISKS)) == 1
+
+
+def test_risky_rows_come_first_then_added_and_removed():
+    rows = summary_rows(CHANGES, RISKS)
+    assert rows[0] == ("<code>Secret</code> added", "<code>payment</code> · <code>prod</code>")
+    labels = [r[0] for r in rows]
+    assert labels.index("<code>PodDisruptionBudget</code> added") < labels.index(
+        next(label for label in labels if label.startswith("Replicas"))
+    )
+
+
+def test_layout_order_and_alert():
+    body = markdown(REPORT, "9ba30f8" + "0" * 33)
+    assert (
+        body.index("[!WARNING]")
+        < body.index("| What changed | Where |")
+        < body.index("Full diffs by environment (6)")
+    )
+    assert "Secret" in body.split("| What changed")[0]
+
+
+def test_header_counts():
+    body = markdown(REPORT, "9ba30f8" + "0" * 33)
+    total = len(CHANGES)
+    assert (
+        f"**{total} resources changed** · 2 apps · 6 environments · head <code>9ba30f8</code>"
+        in body
+    )
+    assert "#### <code>wallet</code> · <code>dev</code> · <code>wallet-dev</code>" in body
+
+
+def test_empty_report():
+    empty = {**REPORT, "counts": dict.fromkeys(REPORT["counts"], 0), "changes": [], "risks": []}
+    body = markdown(empty)
+    assert "No semantic changes found in rendered resources." in body
+    assert "[!WARNING]" not in body and "| What changed" not in body
+
+
+def test_errors_render_a_caution_box():
+    rep = {**REPORT, "errors": [["head", "wallet-prod", "kustomize: failed"]]}
+    body = markdown(rep)
+    assert (
+        "> [!CAUTION]\n> Comparison incomplete. Failed targets are excluded from the counts.\n"
+        f"> - <code>head</code> / <code>wallet-prod</code> — {code('kustomize: failed')}"
+    ) in body
+
+
+def test_alert_line_formats():
+    entries = [
+        ["security", "a", "prod", "t", "", "", "", "", "", "", "1 RoleBinding, 2 Secret"],
+        ["security", "a", "prod", "t", "", "Secret", "ns", "s2", "switch", "", ""],
+        [
+            "security",
+            "a",
+            "dev",
+            "t",
+            "apps",
+            "Deployment",
+            "ns",
+            "api",
+            "spec.template.spec.containers[api].securityContext.privileged",
+            "false",
+            "true",
+        ],
+        [
+            "scale-down",
+            "a",
+            "prod",
+            "t",
+            "apps",
+            "Deployment",
+            "ns",
+            "api",
+            "spec.replicas",
+            "4",
+            "2",
+        ],
+        ["removed", "a", "staging", "t", "", "Service", "ns", "svc", "", "", ""],
+        ["removed", "a", "staging", "old-target", "", "", "", "", "", "", ""],
+    ]
+    lines = alert(entries).split("\n")
+    assert lines[:2] == ["> [!WARNING]", "> **Needs a careful look**"]
+    a, prod, dev, staging = (f"<code>{x}</code>" for x in ("a", "prod", "dev", "staging"))
+    assert lines[2:] == [
+        f"> - Security: removes {code('1 RoleBinding, 2 Secret')} · {a} · {prod}",
+        f"> - Security: Secret content changed (new generated name) <code>s2</code> · {a} · {prod}",
+        f"> - Security: <code>Deployment</code> <code>api</code> "
+        f"<code>securityContext.privileged</code> <code>false</code> → <code>true</code> · {a} · {dev}",
+        f"> - Scale down: <code>replicas</code> <code>4</code> → <code>2</code> · {a} · {prod}",
+        f"> - Removed: <code>Service</code> <code>svc</code> · {a} · {staging}",
+        f"> - Removed: target <code>old-target</code> · {a} · {staging}",
+    ]
+
+
+def test_alert_caps_at_twenty():
+    many = [
+        ["removed", "a", "dev", "t", "", "Service", "ns", f"s{i}", "", "", ""] for i in range(25)
+    ]
+    text = alert(many)
+    assert text.count("\n> - ") == 21 and "+5 more" in text
+
+
+def test_truncated_report_keeps_alert():
+    rep = {**REPORT, "truncated": True, "changes": []}
+    body = markdown(rep)
+    assert "[!WARNING]" in body and "exceed the review limit" in body
+
+
+def test_oversized_report_drops_diffs_but_keeps_alert_and_table():
+    big = [
+        {**c, "fields": c["fields"] + [["data.x", "∅", '"' + "y" * 9000 + '"']]} for c in CHANGES
+    ]
+    body = markdown({**REPORT, "changes": big})
+    assert len(body.encode()) <= 60_000 and "[!WARNING]" in body
+    assert "| What changed | Where |" in body and "Full diffs" not in body
+    assert "exceed the review limit" in body
+
+
+def test_hostile_sizes_stay_under_the_limit_and_keep_alerts():
+    huge = "\U0001f600" * 150_000
+    risks = [["security", huge, huge, huge, "", huge, huge, huge, huge, huge, huge]] * 25
+    rep = {**REPORT, "risks": risks, "errors": [["head", huge, huge]] * 256}
+    rep["targets"] = [[huge, "Added"]] * 256
+    body = markdown(rep, "f" * 40)
+    assert len(body.encode()) <= 60_000
+    assert "[!CAUTION]" in body and "[!WARNING]" in body and "+5 more" in body
+
+
+def test_hidden_values_are_not_shown():
+    hidden = [["data.key", "[redacted]", "[redacted]"]]
+    secret = change("a", "dev", ["", "Secret", "ns", "s"], fields=hidden)
+    rows = summary_rows([secret], [])
+    assert rows == [
+        ("<code>data.key</code> changed (value hidden)", "<code>a</code> · <code>dev</code>")
+    ]
+
+
+def test_untrusted_text_is_encoded():
+    bad = [["security", "<b>@x</b>", "dev", "t", "", "Secret", "ns", "|`x", "", "", ""]]
+    assert "<b>" not in alert(bad) and "@x" not in alert(bad)
+    hostile = change("<b>@x</b>", "dev|", ["apps", "Deployment", "ns", "d"])
+    hostile["fields"] = [["spec.replicas", '"<img>@all|"', '"`x`\\n|"']]
+    text = "".join("".join(row) for row in summary_rows([hostile], []))
+    assert not any(s in text for s in ("<b>", "<img", "@", "|", "`", "\n"))

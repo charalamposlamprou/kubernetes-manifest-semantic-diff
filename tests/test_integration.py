@@ -58,10 +58,11 @@ def test_mixed_patch_and_values(pair, run):
     ]
     body = markdown(out)
     overview, details = body.split("<details>", 1)
-    assert "2 resource changes" in overview
-    assert "Replicas <code>3</code> → <code>4</code>" in overview
-    assert "Container image" in overview and "Resource requests/limits" in overview
-    assert "| <code>spec.replicas</code> | <code>3</code> | <code>4</code> |" in details
+    assert "**2 resources changed** · 2 apps · 2 environments" in overview
+    assert "| What changed | Where |" in overview
+    assert "Replicas 3 → 4 | <code>backend</code> · <code>production</code> |" in overview
+    assert "Container image" in overview and "CPU and memory" in overview
+    assert "Full diffs by environment (2)" in details
     assert "<details open>" not in body
     assert "--- a/rendered/backend-production/production/Deployment.apps/backend.yaml" in body
     assert "+++ b/rendered/payments-production/production/Deployment.apps/payments.yaml" in body

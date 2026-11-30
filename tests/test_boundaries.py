@@ -140,7 +140,7 @@ def test_large_summary_retains_counts():
         "risks": [],
     }
     comment = markdown(result, "a" * 40)
-    assert "5 added" in comment and len(comment.encode()) < 60_000
+    assert "**5 resources changed**" in comment and len(comment.encode()) < 60_000
 
 
 def test_shape_changes_are_safe():
