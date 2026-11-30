@@ -87,7 +87,7 @@ def test_patch_fence_and_schema():
     ],
 )
 def test_configmap_switch_needs_both_maps_and_a_matching_deployment_reference(field):
-    from manifest_diff.report import summary_rows
+    from manifest_diff.summary import summary_rows
 
     place = {"target": "api-prod", "app": "api", "env": "prod"}
     old = {**place, "status": "Removed", "resource": ["", "ConfigMap", "prod", "old"], "fields": []}
@@ -116,7 +116,7 @@ def test_configmap_switch_needs_both_maps_and_a_matching_deployment_reference(fi
 
 
 def test_secret_reference_is_not_a_configmap_switch():
-    from manifest_diff.report import summary_rows
+    from manifest_diff.summary import summary_rows
 
     place = {"target": "api-prod", "app": "api", "env": "prod"}
     maps = [

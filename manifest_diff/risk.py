@@ -2,12 +2,16 @@
 
 import json
 import re
-from collections import Counter
+from collections import Counter, namedtuple
 from fractions import Fraction
 
 PRODUCTION_DEFAULTS = frozenset({"prod", "production"})
 CATEGORIES = ("security", "scale-down", "removed")
 MAX_RISKS = 256
+# Field names for the 11 strings of a risk entry, as stored in the report.
+Risk = namedtuple("Risk", "category app env target group kind namespace name field before after")
+# Values of the field slot that describe the whole resource rather than a field path.
+RESOURCE_FIELDS = ("", "switch", "added", "removed", "modified")
 RBAC = "rbac.authorization.k8s.io"
 SECURITY_KINDS = frozenset(
     {
