@@ -2,3 +2,4 @@ replicas: 3
 host: payments.production.example.test
 cpu: 250m
 memory: 256Mi
+dummyToken: fixture-payments-rotated
