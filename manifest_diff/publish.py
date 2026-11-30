@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -16,6 +17,22 @@ from .report import MARKER, markdown, require, validate
 WORKFLOW = ".github/workflows/manifest-diff.yaml"
 BOT_ID = 41898282
 MAX_ARCHIVE = 1024 * 1024
+# Pauses before the second and third attempt of a request that may safely be repeated.
+RETRY_DELAYS = (2, 5)
+STATUS = re.compile(rb"\(HTTP ([0-9]{3})\)")
+
+
+class ApiError(Exception):
+    """A failed GitHub API call. Holds only the method and HTTP status, never response text."""
+
+    def __init__(self, method, status):
+        super().__init__(f"GitHub API {method} failed with HTTP {status or 'no response'}")
+        self.method, self.status = method, status
+
+    @property
+    def retryable(self):
+        # Network errors, timeouts, rate limits and server errors may succeed on a later try.
+        return self.status is None or self.status == 429 or self.status >= 500
 
 
 def context():
@@ -36,19 +53,37 @@ def context():
     }
 
 
-def api(path, method="GET", body=None, binary=False):
+def call_gh(path, method, body):
     cmd = ["gh", "api", "--method", method, path]
     if body is not None:
         cmd.extend(["--input", "-"])
-    proc = subprocess.run(
-        cmd,
-        input=json.dumps(body).encode() if body is not None else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        timeout=90,
-        check=True,
-    )
-    return proc.stdout if binary else json.loads(proc.stdout) if proc.stdout else None
+    try:
+        return subprocess.run(
+            cmd,
+            input=json.dumps(body).encode() if body is not None else None,
+            capture_output=True,
+            timeout=90,
+            check=True,
+        ).stdout
+    except subprocess.CalledProcessError as exc:
+        # gh's stderr can quote response text, so only the status code is kept.
+        match = STATUS.search(exc.stderr or b"")
+        raise ApiError(method, int(match[1]) if match else None) from None
+    except subprocess.TimeoutExpired:
+        raise ApiError(method, None) from None
+
+
+def api(path, method="GET", body=None, binary=False):
+    # A POST is never repeated here: a lost response may hide a comment that was created.
+    for delay in (*RETRY_DELAYS, None) if method != "POST" else (None,):
+        try:
+            out = call_gh(path, method, body)
+            break
+        except ApiError as exc:
+            if delay is None or not exc.retryable:
+                raise
+            time.sleep(delay)
+    return out if binary else json.loads(out) if out else None
 
 
 def unpack(raw, digest, ctx):
@@ -104,11 +139,7 @@ def artifact(ctx, artifact_id, request):
     )
 
 
-def publish(ctx, artifact_id, request=api):
-    report = artifact(ctx, artifact_id, request)
-    prefix = "repos/" + ctx["repo"]
-    pr = ctx["pr"]
-    endpoint = f"{prefix}/issues/{pr}/comments"
+def owned_comments(endpoint, request):
     owned = []
     page = 1
     while True:
@@ -121,15 +152,36 @@ def publish(ctx, artifact_id, request=api):
             and c["body"].startswith(MARKER + "\n")
         )
         if len(comments) < 100:
-            break
+            return owned
         page += 1
+
+
+def post_comment(endpoint, body, request):
+    try:
+        request(endpoint, "POST", {"body": body})
+    except ApiError as exc:
+        # The comment may exist although its response was lost; check before posting again.
+        if any(c["body"] == body for c in owned_comments(endpoint, request)):
+            return
+        if not exc.retryable:
+            raise
+        time.sleep(RETRY_DELAYS[0])
+        request(endpoint, "POST", {"body": body})
+
+
+def publish(ctx, artifact_id, request=api):
+    report = artifact(ctx, artifact_id, request)
+    prefix = "repos/" + ctx["repo"]
+    pr = ctx["pr"]
+    endpoint = f"{prefix}/issues/{pr}/comments"
+    owned = owned_comments(endpoint, request)
     current = request(f"{prefix}/pulls/{pr}")
     if current["state"] != "open" or any(current[k]["sha"] != ctx[k] for k in ("base", "head")):
         return "Skipped superseded or closed pull request."
     require(current["number"] == pr and current["base"]["repo"]["full_name"] == ctx["repo"])
     body = markdown(report, ctx["head"])
     if not owned:
-        request(endpoint, "POST", {"body": body})
+        post_comment(endpoint, body, request)
     else:
         first, *duplicates = sorted(owned, key=lambda c: c["id"])
         if first["body"] != body:
@@ -142,9 +194,11 @@ def publish(ctx, artifact_id, request=api):
 def main():
     try:
         print(publish(context(), int(os.environ["ARTIFACT_ID"])))
-    except Exception:
+    except Exception as exc:
+        detail = f" {exc}." if isinstance(exc, ApiError) else ""
         print(
-            "Publication failed. Check artifact provenance, format, API access and workflow permissions.",
+            "Publication failed. Check artifact provenance, format, API access and workflow permissions."
+            + detail,
             file=sys.stderr,
         )
         return 1

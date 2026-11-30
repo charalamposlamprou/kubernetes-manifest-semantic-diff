@@ -1,12 +1,14 @@
 import hashlib
 import io
 import json
+import subprocess
 import zipfile
 from copy import deepcopy
 
 import pytest
 
-from manifest_diff.publish import BOT_ID, WORKFLOW, artifact, publish, unpack
+import manifest_diff.publish as publish_module
+from manifest_diff.publish import BOT_ID, WORKFLOW, ApiError, api, artifact, publish, unpack
 from manifest_diff.report import MARKER, markdown, validate
 
 CTX = {"repo": "example/demo", "pr": 7, "base": "a" * 40, "head": "b" * 40, "run": 12, "attempt": 1}
@@ -216,3 +218,103 @@ def test_risks_omitted_is_a_bounded_int(omitted):
     with pytest.raises(ValueError):
         validate(report)
     validate({**REPORT, "risks_omitted": 10_000_000})
+
+
+class FakeGh:
+    """Stands in for subprocess.run: each call pops an outcome (bytes or an exception)."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(cmd[cmd.index("--method") + 1])
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(cmd, 0, outcome, b"")
+
+
+def http_error(status, detail="private response text"):
+    return subprocess.CalledProcessError(1, ["gh"], stderr=f"gh: {detail} (HTTP {status})".encode())
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    monkeypatch.setattr(publish_module.time, "sleep", lambda _: None)
+
+
+def test_api_retries_transient_failures(monkeypatch, no_wait):
+    gh = FakeGh(http_error(502), subprocess.TimeoutExpired(["gh"], 90), b'{"ok": true}')
+    monkeypatch.setattr(publish_module.subprocess, "run", gh)
+    assert api("repos/x/y") == {"ok": True}
+    assert gh.calls == ["GET", "GET", "GET"]
+
+
+@pytest.mark.parametrize("status", [403, 404, 422])
+def test_api_does_not_retry_client_errors(monkeypatch, no_wait, status):
+    gh = FakeGh(http_error(status))
+    monkeypatch.setattr(publish_module.subprocess, "run", gh)
+    with pytest.raises(ApiError) as caught:
+        api("repos/x/y")
+    assert gh.calls == ["GET"] and caught.value.status == status
+
+
+def test_api_never_repeats_a_post(monkeypatch, no_wait):
+    gh = FakeGh(http_error(502))
+    monkeypatch.setattr(publish_module.subprocess, "run", gh)
+    with pytest.raises(ApiError) as caught:
+        api("repos/x/y/issues/7/comments", "POST", {"body": "x"})
+    assert gh.calls == ["POST"] and caught.value.retryable
+
+
+def test_api_gives_up_after_three_attempts(monkeypatch, no_wait):
+    gh = FakeGh(http_error(503), http_error(503), http_error(503))
+    monkeypatch.setattr(publish_module.subprocess, "run", gh)
+    with pytest.raises(ApiError):
+        api("repos/x/y")
+    assert len(gh.calls) == 3
+
+
+class LostResponse(Service):
+    """The POST reaches GitHub but its response is lost, or GitHub rejects it once."""
+
+    def __init__(self, created):
+        super().__init__()
+        self.created, self.failed = created, False
+
+    def __call__(self, path, method="GET", body=None, binary=False):
+        if method == "POST" and not self.failed:
+            self.failed = True
+            if self.created:
+                super().__call__(path, method, body, binary)
+            raise ApiError("POST", 502)
+        return super().__call__(path, method, body, binary)
+
+
+def test_lost_post_response_is_not_reposted(no_wait):
+    service = LostResponse(created=True)
+    publish(CTX, 9, service)
+    owned = [c for c in service.comments if c["user"]["id"] == BOT_ID]
+    assert service.writes == ["POST"] and len(owned) == 1
+
+
+def test_failed_post_is_retried_once(no_wait):
+    service = LostResponse(created=False)
+    publish(CTX, 9, service)
+    owned = [c for c in service.comments if c["user"]["id"] == BOT_ID]
+    assert service.writes == ["POST"] and len(owned) == 1 and service.failed
+
+
+def test_failure_message_names_the_status_but_not_the_response(monkeypatch, capsys):
+    monkeypatch.setenv("ARTIFACT_ID", "9")
+    monkeypatch.setattr(publish_module, "context", lambda: CTX)
+
+    def failing(ctx, artifact_id):
+        raise ApiError("POST", 502)
+
+    monkeypatch.setattr(publish_module, "publish", failing)
+    assert publish_module.main() == 1
+    err = capsys.readouterr().err
+    assert "GitHub API POST failed with HTTP 502" in err
+    assert "private response text" not in err
