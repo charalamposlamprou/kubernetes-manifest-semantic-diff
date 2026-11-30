@@ -8,7 +8,7 @@ Choose one of the two examples and save it as **`.github/workflows/manifest-diff
 
 ### Use as a reusable GitHub Actions workflow
 
-Use this option to keep the review jobs in this project. Your repository calls them with one job-level `uses` entry. To upgrade, change the commit SHA after `@`. [Complete caller YAML](examples/consumer-workflow.yaml)
+Use this option to keep the review jobs in this project. Your repository calls them with one job-level `uses` entry. To upgrade, change the commit SHA after `@`. Each release on the [Releases page](https://github.com/charalamposlamprou/kubernetes-manifest-semantic-diff/releases) lists its changes and its commit SHA. Pin that SHA rather than the tag, because a tag can be moved. [Complete caller YAML](examples/consumer-workflow.yaml)
 
 ```yaml
 name: Kubernetes manifest review
@@ -55,7 +55,7 @@ flowchart LR
     V --> C[Create or update one comment]
 ```
 
-The review workflow runs on opened, reopened and synchronize events. Each target renders independently on both sides. A missing target counts as an inventory change, even if it renders zero objects. A failed target contributes a diagnostic and no resource counts. Other successfully rendered targets can still report changes. A configuration error invalidates the inventory comparison. The publishing job marks incomplete comparisons as failed after posting the diagnostic.
+The review workflow runs on opened, reopened and synchronize events. Each target renders independently on both sides. Up to four renders run at once, each in its own container with its own CPU, memory and process limits; results are compared in a fixed order, so the review is the same however they finish. A missing target counts as an inventory change, even if it renders zero objects. A failed target contributes a diagnostic and no resource counts. Other successfully rendered targets can still report changes. A configuration error invalidates the inventory comparison. The publishing job marks incomplete comparisons as failed after posting the diagnostic.
 
 The comment is risk-first. Errors appear in a caution box at the top, followed by a warning box for changes that deserve a second look, a table of what changed and where, and one collapsed section with the full diffs by environment. A change that is identical in several environments is one row with every place that has it.
 

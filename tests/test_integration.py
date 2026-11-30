@@ -1,10 +1,12 @@
 import json
 import shutil
+import threading
+import time
 
 import pytest
 import yaml
 
-from manifest_diff import cli
+from manifest_diff import cli, engine
 from manifest_diff.config import inventory
 from manifest_diff.engine import compare
 from manifest_diff.input import Problem
@@ -458,3 +460,49 @@ def test_added_workload_with_host_access_warns(tmp_path):
         ("security", f"{pod}.hostNetwork", "true"),
         ("security", f"{pod}.volumes[logs].hostPath", '{"path":"/var/log"}'),
     ]
+
+
+class TrackingRenderer(Renderer):
+    """A native renderer that records how many renders run at the same time."""
+
+    def __init__(self):
+        super().__init__(isolated=False)
+        self.lock = threading.Lock()
+        self.active = self.peak = 0
+
+    def render(self, root, target):
+        with self.lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            time.sleep(0.05)
+            return super().render(root, target)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def test_targets_render_concurrently_with_identical_output(pair, monkeypatch):
+    edit(
+        pair[1] / "examples/backend/overlays/production/capacity.yaml", "replicas: 3", "replicas: 1"
+    )
+    (pair[1] / "examples/payments/templates/fail.yaml").write_text('{{ fail "boom" }}')
+    monkeypatch.setattr(engine, "WORKERS", 1)
+    sequential = compare(*pair, Renderer(False))
+    monkeypatch.setattr(engine, "WORKERS", 4)
+    tracking = TrackingRenderer()
+    concurrent = compare(*pair, tracking)
+    assert tracking.peak > 1
+    assert concurrent == sequential
+    assert [e[:2] for e in concurrent["errors"]] == [
+        ["head", "payments-development"],
+        ["head", "payments-production"],
+        ["head", "payments-staging"],
+    ]
+
+
+def test_render_window_bounds_work_in_flight(pair, monkeypatch):
+    monkeypatch.setattr(engine, "WORKERS", 2)
+    tracking = TrackingRenderer()
+    compare(*pair, tracking)
+    assert 1 < tracking.peak <= 2
