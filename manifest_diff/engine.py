@@ -152,7 +152,15 @@ def compare(base, head, renderer):
     if len(risks) > MAX_RISKS:
         risks = risks[:MAX_RISKS]
         report["truncated"] = True
-    report["risks"] = scrub(risks)
+
+    def clip(value):
+        value = scrub(value)
+        return value if len(value) <= 200 else value[:200] + "…"
+
+    # Clip after scrubbing so a cut cannot split a secret literal past the match.
+    report["risks"] = [
+        [entry[0], *map(scrub, entry[1:8]), *map(clip, entry[8:])] for entry in risks
+    ]
     for change in report["changes"]:
         for key in ("app", "env", "target", "resource", "fields"):
             change[key] = scrub(change[key])

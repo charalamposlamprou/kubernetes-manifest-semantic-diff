@@ -7,7 +7,7 @@ import yaml
 from manifest_diff.config import inventory
 from manifest_diff.input import Problem
 from manifest_diff.render import Renderer
-from manifest_diff.report import markdown
+from manifest_diff.report import markdown, validate
 from manifest_diff.semantic import flatten
 
 
@@ -279,3 +279,28 @@ def test_secret_literal_never_in_risks(pair, run):
     out = run(pair)
     entry = next(r for r in out["risks"] if r[0] == "scale-down")
     assert entry[10] == "[redacted]"
+
+
+def test_one_character_secret_keeps_categories(pair, run):
+    for root in pair:
+        values = root / "examples/payments/values.yaml"
+        values.write_text(values.read_text().replace("fixture-payments-only", "e"))
+    edit(pair[1] / "examples/environments/production/payments.yaml", "replicas: 3", "replicas: 1")
+    out = run(pair)
+    validate(out)
+    assert any(r[0] == "scale-down" for r in out["risks"])
+
+
+def test_long_risk_values_are_truncated(pair, run):
+    edit(
+        pair[1] / "examples/backend/base/workload.yaml",
+        "            runAsNonRoot: true\n",
+        "            runAsNonRoot: true\n            seLinuxOptions: {level: "
+        + "x" * 300_000
+        + "}\n",
+    )
+    out = run(pair)
+    validate(out)
+    long = [r for r in out["risks"] if r[0] == "security" and r[2] == "production"]
+    assert long and all(len(v) <= 201 for r in long for v in r[8:])
+    assert any(v.endswith("…") for r in long for v in r[8:])
