@@ -5,7 +5,7 @@ on:
     types: [opened, reopened, synchronize]
 permissions: {}
 env:
-  ENGINE_SHA: 82ec17a02dec4cacd5700b63b89bd71a37e09993
+  ENGINE_SHA: 9dcb81a1e2602edf96adfc006021a54cea54fcbf # v1.1.0
 concurrency:
   group: manifest-review-${{ github.event.pull_request.number }}
   cancel-in-progress: false
