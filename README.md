@@ -25,7 +25,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: write
-    uses: charalamposlamprou/kubernetes-manifest-semantic-diff/.github/workflows/manifest-diff.yaml@da2ea572452f0d3727d3de906bd434a435fb8b8f
+    uses: charalamposlamprou/kubernetes-manifest-semantic-diff/.github/workflows/manifest-diff.yaml@82ec17a02dec4cacd5700b63b89bd71a37e09993
 ```
 
 ### Run the compare and publish jobs in your own workflow
