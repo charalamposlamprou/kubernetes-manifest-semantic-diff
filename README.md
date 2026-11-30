@@ -62,8 +62,11 @@ The comment is risk-first. Errors appear in a caution box at the top, followed b
 ### What triggers a warning
 
 - Security changes anywhere: Secrets, RBAC objects, NetworkPolicies and admission webhook configurations that are added, removed or changed, plus changes to `securityContext`, host namespace fields, `serviceAccountName`, `automountServiceAccountToken` and `hostPath` volumes.
+- New workloads that run a privileged container, allow privilege escalation, use the host network, PID or IPC namespace, or mount a `hostPath` volume.
 - A drop in replicas, or in a container's CPU or memory requests or limits, in a production environment.
-- Removed resources, including every resource of a removed target.
+- Removed resources, including every resource of a removed target. When a workload switches from one generated ConfigMap or Secret name to another, the old object is not reported as a removal; the switch shows as one "content changed (new generated name)" row, and a Secret switch is still a security warning.
+
+Fields matched by `sensitivePaths` still raise these warnings, but the warning shows `[redacted]` instead of their values.
 
 An environment counts as production when its label is listed in `productionEnvironments` (default `prod` and `production`, compared case-insensitively). For automatically discovered targets, a `prod` or `production` path segment also counts. The effective set is the union of both revisions, so a pull request can add production environments but cannot remove them.
 
@@ -160,7 +163,7 @@ Applying `examples/review.patch` produces the review below. Scan the table to fi
 
 ### Kubernetes manifest review
 
-**2 resources changed** · 2 apps · 2 environments
+**2 resources changed** · 2 apps · 1 environment
 
 | What changed | Where |
 |---|---|
