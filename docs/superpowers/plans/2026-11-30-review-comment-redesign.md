@@ -114,8 +114,9 @@ def test_scale_down_only_in_production_and_highest_category():
 - [ ] **Step 3: Implement `manifest_diff/risk.py`.**
 
   - **Quantities:** parse with a regex `([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?` and `Fraction`.
+  - **Shared regexes:** move `CONTAINER_FIELD` and `DEPLOYMENT_CONFIG_REF` from `report.py` into `risk.py`, and import them in `report.py`. `risk.py` never imports `report.py`, which avoids a circular import.
   - **`scale_down`:**
-    - It applies to `spec.replicas` and any path matching `report.CONTAINER_FIELD` whose remainder starts with `resources.requests.` or `resources.limits.`.
+    - It applies to `spec.replicas` and any path matching `CONTAINER_FIELD` whose remainder starts with `resources.requests.` or `resources.limits.`.
     - Decode display strings with `json.loads`, except `"∅"` (absent) and `"[redacted]"` (never a scale-down).
     - It returns True when the value is removed, decreases, or either side can't be parsed while the values differ.
   - **`security_field`:**
@@ -123,7 +124,7 @@ def test_scale_down_only_in_production_and_highest_category():
     - True when the last segment is `hostNetwork`, `hostPID`, `hostIPC`, `serviceAccountName` or `automountServiceAccountToken`.
     - True when the path contains `.hostPath`.
   - **`switches`:**
-    - Use the `report.DEPLOYMENT_CONFIG_REF` pairing logic. Move the regex into `risk.py` and import it in `report.py`.
+    - Use the `DEPLOYMENT_CONFIG_REF` pairing logic.
     - Extend the regex with `envFrom[i].secretRef`, `env[x].valueFrom.secretKeyRef` and `volumes[x].secret.secretName` references.
     - A pair needs the same namespace, the old resource Removed, the new resource Added and the same kind (ConfigMap with ConfigMap, Secret with Secret).
   - **`assess` rules, in this order:**
@@ -281,6 +282,8 @@ def test_secret_literal_never_in_risks(pair, run):
   - `Security: <kind> <name> · <app> · <env>`. A field entry appends `<field> <before> → <after>`. A folded target entry reads `Security: removes <after> · <app> · <env>`. A switch reads `Security: Secret content changed (new generated name) <name> · …`.
   - `Scale down: <short field> <before> → <after> · <app> · <env>`
   - `Removed: <kind> <name> · <app> · <env>`. A removed target reads `Removed: target <target> · <app> · <env>`.
+- Target inventory: the existing `**Target inventory**` list, unchanged, placed after the alerts and before the table.
+- A field redacted on both sides renders as `<code>field</code> changed (value hidden)`.
 - Table header: `| What changed | Where |`
 - Full diffs: `<details><summary>Full diffs by environment ({k})</summary>`, then for each target `#### <app> · <env> · <target>` and its existing `resource_detail` blocks, ending with `</details>`.
 - Empty report: the header, then `No semantic changes found in rendered resources.`, then the head line.
